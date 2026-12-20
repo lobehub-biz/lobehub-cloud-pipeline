@@ -74,6 +74,13 @@ Jobs that need another job's decision read it through `/scope/<sha>` instead of 
 which does not survive into a foreign run: `pr-scope` publishes, the rest wait with
 `wait-scope.sh` and fall back to the full suite rather than to silence.
 
+## The viewer
+
+The stage page is a terminal, not a text dump: xterm on the WebGL renderer, with `FitAddon`
+keeping the grid at the window size. It pins itself to the last line while the reader is at the
+bottom and stops the moment they scroll up; the `latest` pill returns there. `⌘F` / `Ctrl+F`
+searches the buffer, `Enter` and `⇧Enter` walk the hits, `Esc` closes it.
+
 ## Retention
 
 Nothing here grows forever:
