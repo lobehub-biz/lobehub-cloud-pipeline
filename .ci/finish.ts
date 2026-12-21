@@ -44,7 +44,6 @@ await writeFile(`${need('CI_LOG')}.gz`, archive);
 // The finished check link outlives the run: 7 days, matching how long a build artifact is kept
 // (the log object itself lives 30). The link issued while running stays at an hour.
 const exp = Math.floor(Date.now() / 1000) + 7 * 24 * 3600;
-const sha = key.split('/')[2]?.split('-')[0] ?? '';
 const sig = sign(`run/${sha}.${exp}`);
 const viewerBase = need('VIEWER_BASE');
 const detailsUrl = `${viewerBase}/r/${sha}?exp=${exp}&sig=${sig}`;
