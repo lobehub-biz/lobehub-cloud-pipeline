@@ -1,0 +1,47 @@
+import type { Env } from './env';
+import { jobSpecs } from './jobs';
+
+const PLAIN = 'text/plain; charset=utf-8';
+
+/**
+ * The machine view of a run: what an agent reads instead of the Access-walled page.
+ *
+ * `/log/<sha>` lists the jobs with their signed text URLs, `/log/<sha>/<job>` returns one log.
+ * Both live on the relay host, which Access does not cover, so a plain `curl` works.
+ */
+export async function logList(sha: string, signed: string, env: Env): Promise<Response> {
+  const jobs: { id: string; name: string; state: string; url: string }[] = [];
+
+  for (const spec of await jobSpecs(env)) {
+    const key = await env.KV.get(`runkey:${sha}:${spec.id}`);
+    const state = (await env.KV.get(`result:${sha}:${spec.id}`)) ?? 'pending';
+    jobs.push({
+      id: spec.id,
+      name: spec.name ?? spec.id,
+      state,
+      url: key ? `/log/${sha}/${spec.id}?${signed}` : '',
+    });
+  }
+
+  return Response.json({ sha, jobs }, { headers: { 'x-robots-tag': 'noindex' } });
+}
+
+export async function logFeed(sha: string, job: string, tail: number | null, env: Env): Promise<Response> {
+  const key = await env.KV.get(`runkey:${sha}:${job}`);
+  if (!key) return new Response('no such job in this run\n', { status: 404 });
+
+  const object = await env.LOGS.get(key);
+  if (!object) return new Response('gone\n', { status: 404 });
+
+  // Stored gzip with a content-encoding; a run still in flight may hold a plain prefix.
+  let body = await new Response(object.body.pipeThrough(new DecompressionStream('gzip'))).text().catch(async () => {
+    const again = await env.LOGS.get(key);
+    return again ? new Response(again.body).text() : '';
+  });
+
+  if (tail && tail > 0) body = body.split('\n').slice(-tail).join('\n');
+
+  return new Response(body, {
+    headers: { 'cache-control': 'private, max-age=30', 'content-type': PLAIN, 'x-robots-tag': 'noindex' },
+  });
+}

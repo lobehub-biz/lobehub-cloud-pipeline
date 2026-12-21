@@ -1,6 +1,8 @@
 import { dispatchSignature, hmac, logSignature, timingSafeEqual, verifyGithub } from './crypto';
 import { DEFAULT_JOBS, JOBS_KEY, LABEL, WATCHDOG_RETRY_SECONDS, WATCHDOG_SECONDS, WATCHDOG_TRIES, type Env, type JobSpec, type WatchdogMessage } from './env';
 import { addLabel, closeCheck, createCheck, dispatch, installToken } from './github';
+import { jobSpecs } from './jobs';
+import { logFeed, logList } from './logfeed';
 import { prune } from './prune';
 import { runView } from './run';
 import { viewer } from './viewer';
@@ -40,6 +42,7 @@ export default {
     if (url.pathname.startsWith('/r/')) return run(url, env);
     if (url.pathname.startsWith('/rerun/') && request.method === 'POST') return rerun(url, env);
     if (url.pathname === '/prune' && request.method === 'POST') return pruned(url, env);
+    if (url.pathname.startsWith('/log/')) return logRoute(url, env);
     if (url.pathname.startsWith('/a/')) return archive(url, env);
 
     return text('not found', 404);
@@ -151,12 +154,6 @@ async function webhook(request: Request, env: Env): Promise<Response> {
   return text('', 202);
 }
 
-/** The configured jobs, falling back to the built-in list when KV is empty or unreadable. */
-async function jobSpecs(env: Env): Promise<JobSpec[]> {
-  const raw = await env.KV.get<JobSpec[]>(JOBS_KEY, 'json').catch(() => null);
-  return raw?.length ? raw : (DEFAULT_JOBS as JobSpec[]);
-}
-
 type Run = { sha: string; pr: number | null; base: string | null; baseSha: string | null; headRef: string | null };
 
 /**
@@ -176,7 +173,7 @@ async function startJob(env: Env, installationId: number | undefined, token: str
   await createCheck(env, checks, spec.repo, run.sha, checkName(job, spec.name), {
     detailsUrl,
     status: 'in_progress',
-    summary: `\`${run.sha}\`${run.pr ? ` · #${run.pr}` : ''}`,
+    summary: `\`${run.sha}\`${run.pr ? ` · #${run.pr}` : ''}\n\nlog: ${env.RELAY_BASE}/log/${run.sha}/${job}?exp=${exp}&sig=${await logSignature(`run/${run.sha}`, exp, env.RELAY_SECRET)}`,
     title: 'running',
   });
   await env.KV.put(`runkey:${run.sha}:${job}`, key, { expirationTtl: 7 * 86_400 });
@@ -340,6 +337,19 @@ async function rerun(url: URL, env: Env): Promise<Response> {
   );
 
   return json({ started: targets.length });
+}
+
+async function logRoute(url: URL, env: Env): Promise<Response> {
+  // `/log/<sha>` and `/log/<sha>/<job>` reuse the run signature: same link, one path deeper.
+  const [, , sha, job] = url.pathname.split('/');
+  const exp = Number(url.searchParams.get('exp') ?? 0);
+  const ok = sha && exp && Date.now() / 1000 <= exp &&
+    timingSafeEqual(await logSignature(`run/${sha}`, exp, env.RELAY_SECRET), url.searchParams.get('sig') ?? '');
+  if (!ok) return text('bad signature or expired', 403);
+
+  const signed = url.search.replace(/^\?/, '');
+  if (job) return logFeed(sha, job, Number(url.searchParams.get('tail')) || null, env);
+  return logList(sha, signed, env);
 }
 
 async function pruned(url: URL, env: Env): Promise<Response> {

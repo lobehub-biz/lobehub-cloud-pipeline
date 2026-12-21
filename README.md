@@ -18,6 +18,21 @@ product source.
 The workflow file is read from this repository's default branch. Draft pull requests are not built;
 marking one ready builds it, and so does every push after that.
 
+## For agents
+
+The run page sits behind Cloudflare Access, so a `curl` gets a login page. Every check's summary
+therefore carries a plain-text URL on the writer host, which Access does not cover:
+
+- `GET /log/<sha>` — JSON: each job with its state and its own signed text URL
+- `GET /log/<sha>/<job>` — that log as `text/plain`, `?tail=200` for the end only
+
+Both take the run signature already in the summary. A running signature lasts an hour; a finished
+check carries seven days. `POST /rerun/<sha>?mode=failed` accepts the same signature.
+
+Swap hosts, keep the query: `https://ci-replay.lobe.li/r/<sha>?exp=…&sig=…` and
+`https://relay.lobe.id/log/<sha>?exp=…&sig=…` are the same run.
+
+
 ## Jobs
 
 | Job | Script | What it does |

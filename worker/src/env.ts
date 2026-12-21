@@ -10,6 +10,7 @@ export interface Env {
   RELAY_SECRET: string;
   ROOMS: DurableObjectNamespace<import('./room').LogRoom>;
   VIEWER_BASE: string;
+  RELAY_BASE: string;
   WATCHDOG: Queue<WatchdogMessage>;
 }
 
