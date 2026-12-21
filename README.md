@@ -37,6 +37,9 @@ curl -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" \
      "<summary url>?tail=200"
 ```
 
+Locally, `ci-log <sha>` lists a run and `ci-log <sha> <job> [n]` prints the tail; it reads the
+signature out of the check summary and the token from `~/.config/lobehub/ci-access.env`.
+
 
 ## Jobs
 
