@@ -20,8 +20,8 @@ marking one ready builds it, and so does every push after that.
 
 ## For agents
 
-The run page sits behind Cloudflare Access, so a `curl` gets a login page. Every check's summary
-therefore carries a plain-text URL on the writer host, which Access does not cover:
+Everything is behind Cloudflare Access, so a `curl` without a token gets a login page. Every check's
+summary therefore carries a plain-text URL, and the CI carries a service token on every write:
 
 - `GET /log/<sha>` — JSON: each job with its state and its own signed text URL
 - `GET /log/<sha>/<job>` — that log as `text/plain`, `?tail=200` for the end only
@@ -29,8 +29,13 @@ therefore carries a plain-text URL on the writer host, which Access does not cov
 Both take the run signature already in the summary. A running signature lasts an hour; a finished
 check carries seven days. `POST /rerun/<sha>?mode=failed` accepts the same signature.
 
-Swap hosts, keep the query: `https://ci-replay.lobe.li/r/<sha>?exp=…&sig=…` and
-`https://relay.lobe.id/log/<sha>?exp=…&sig=…` are the same run.
+Read them the way the workflow does:
+
+```bash
+curl -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" \
+     -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" \
+     "<summary url>?tail=200"
+```
 
 
 ## Jobs
@@ -61,8 +66,9 @@ watchdog queue, and the reader. It is the only part of this repository that runs
 - `/r/<sha>`, `/v/<key>`, `/a/<key>` — run page, one stage, one archive
 - `/ingest`, `/put`, `/done`, `/started`, `/scope` — the write side, used by the jobs themselves
 
-The reader is walled by Cloudflare Access; the write side stays on an unwalled host so a build never
-needs an Access token. Both hosts are signed with the same secret, so a URL is useless without it.
+The whole surface is walled by Cloudflare Access: pages want a person, writes want the `pipeline-ci`
+service token. `/webhook` is the single bypass — GitHub App deliveries cannot carry headers — and its
+own HMAC is what guards it. Every URL is signed with the same secret, so a link is useless without it.
 
 ```
 wrangler deploy           # from worker/
