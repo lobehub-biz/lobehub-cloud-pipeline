@@ -13,6 +13,7 @@ const escape = (value: string) =>
 export function viewer(key: string, search: string): Response {
   const path = `/logs/${key.replace(/^logs\//, '')}`;
   const stage = key.split('/')[1] ?? 'log';
+  const back = new URLSearchParams(search).get('back');
   const stamp = key.split('/').pop() ?? '';
   const html = `<!doctype html>
 <html lang="en">
@@ -52,6 +53,7 @@ export function viewer(key: string, search: string): Response {
   .tool svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.7 }
   .tool[aria-pressed='true'] { background: #262633; color: var(--accent) }
   a.tool { text-decoration: none }
+  .back { font-size: 14px; line-height: 1 }
 
   #find { position: fixed; inset: 46px 0 auto; z-index: 2; display: none; align-items: center; gap: 8px;
           padding: 8px 14px; background: var(--bar); border-bottom: 1px solid var(--line) }
@@ -82,6 +84,7 @@ export function viewer(key: string, search: string): Response {
 </head>
 <body data-state="loading" data-search="0">
 <header>
+  ${back ? `<a class="tool back" href="${escape(back)}" title="Back to the run">←</a>` : ''}
   <span class="stage">${escape(stage)}</span>
   <span class="sha">${escape(stamp.slice(0, 8))}</span>
   <span class="dot"></span>

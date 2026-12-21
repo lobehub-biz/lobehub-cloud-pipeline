@@ -1,6 +1,7 @@
 import { dispatchSignature, hmac, logSignature, timingSafeEqual, verifyGithub } from './crypto';
 import { DEFAULT_JOBS, JOBS_KEY, LABEL, WATCHDOG_RETRY_SECONDS, WATCHDOG_SECONDS, WATCHDOG_TRIES, type Env, type JobSpec, type WatchdogMessage } from './env';
 import { addLabel, closeCheck, createCheck, dispatch, installToken } from './github';
+import { runView } from './run';
 import { viewer } from './viewer';
 
 export { LogRoom } from './room';
@@ -35,6 +36,8 @@ export default {
     if (url.pathname.startsWith('/scope/')) return scope(request, url, env);
     if (url.pathname.startsWith('/watch/')) return watch(url, env, request);
     if (url.pathname.startsWith('/v/')) return view(url, env);
+    if (url.pathname.startsWith('/r/')) return run(url, env);
+    if (url.pathname.startsWith('/rerun/') && request.method === 'POST') return rerun(url, env);
     if (url.pathname.startsWith('/a/')) return archive(url, env);
 
     return text('not found', 404);
@@ -136,52 +139,69 @@ async function webhook(request: Request, env: Env): Promise<Response> {
   const base: string | null = pr?.base?.ref ?? null;
   const token = await installToken(env, env.MIRROR_REPO, { contents: 'write' }, body.installation?.id);
 
-  const jobs = await env.KV.get<JobSpec[]>(JOBS_KEY, 'json').catch(() => null);
-  const specs = jobs?.length ? jobs : DEFAULT_JOBS;
+  if (body.installation?.id) await env.KV.put('installation', String(body.installation.id));
+  const specs = await jobSpecs(env);
 
-  for (const spec of specs) {
-    const { id: job, repo } = spec;
-    // The checks token differs per repository, so it is issued once per job's repo.
-    const checks = await installToken(env, repo, { checks: 'write' }, body.installation?.id);
-    const ts = String(Date.now());
-    const key = `logs/${job}/${sha}-${ts}-${crypto.randomUUID()}`;
-
-    // The check exists before the run does, so its details link works while the log is still
-    // being written. The workflow only updates this same run afterwards.
-    const exp = Math.floor(Date.now() / 1000) + 3600;
-    const detailsUrl = `${env.VIEWER_BASE}/v/${key}?exp=${exp}&sig=${await logSignature(key, exp, env.RELAY_SECRET)}`;
-    await createCheck(env, checks, repo, sha, checkName(job, spec.name), {
-      detailsUrl,
-      status: 'in_progress',
-      summary: `\`${sha}\`${number ? ` · #${number}` : ''}`,
-      title: 'running',
-    });
-
-    // One nested object: `client_payload` accepts at most ten top-level properties.
-    await dispatch(env, token, {
-      key,
-      sig: await dispatchSignature(repo, sha, job, ts, env.RELAY_SECRET),
-      ctx: {
-        job,
-        repo,
-        script: spec.script ?? job,
-        name: spec.name ?? '',
-        args: spec.args ?? '',
-        base,
-        baseSha: pr?.base?.sha ?? null,
-        headRef: pr?.head?.ref ?? null,
-        pr: number,
-        sha,
-        ts,
-      },
-    });
-    await env.WATCHDOG.send(
-      { job, name: spec.name, repo, key, pr: number, sha, tries: 0 },
-      { delaySeconds: spec.timeout ?? WATCHDOG_SECONDS },
-    );
-  }
+  await Promise.all(
+    specs.map((spec) => startJob(env, body.installation?.id, token, spec, { sha, pr: number, base, baseSha: pr?.base?.sha ?? null, headRef: pr?.head?.ref ?? null })),
+  );
 
   return text('', 202);
+}
+
+/** The configured jobs, falling back to the built-in list when KV is empty or unreadable. */
+async function jobSpecs(env: Env): Promise<JobSpec[]> {
+  const raw = await env.KV.get<JobSpec[]>(JOBS_KEY, 'json').catch(() => null);
+  return raw?.length ? raw : (DEFAULT_JOBS as JobSpec[]);
+}
+
+type Run = { sha: string; pr: number | null; base: string | null; baseSha: string | null; headRef: string | null };
+
+/**
+ * Opens the check, records the panel key and dispatches one job. Shared by a new run and a rerun,
+ * so a retried stage gets the same check name, key shape and watchdog as the first attempt.
+ */
+async function startJob(env: Env, installationId: number | undefined, token: string, spec: JobSpec, run: Run): Promise<void> {
+  const job = spec.id;
+  const checks = await installToken(env, spec.repo, { checks: 'write' }, installationId);
+  const ts = String(Date.now());
+  const key = `logs/${job}/${run.sha}-${ts}-${crypto.randomUUID()}`;
+
+  // The check exists before the run does, so its details link works while the log is still being
+  // written; the run page needs the key before anything is written, so it lives in KV for the run.
+  const exp = Math.floor(Date.now() / 1000) + 3600;
+  const detailsUrl = `${env.VIEWER_BASE}/r/${run.sha}?exp=${exp}&sig=${await logSignature(`run/${run.sha}`, exp, env.RELAY_SECRET)}`;
+  await createCheck(env, checks, spec.repo, run.sha, checkName(job, spec.name), {
+    detailsUrl,
+    status: 'in_progress',
+    summary: `\`${run.sha}\`${run.pr ? ` · #${run.pr}` : ''}`,
+    title: 'running',
+  });
+  await env.KV.put(`runkey:${run.sha}:${job}`, key, { expirationTtl: 7 * 86_400 });
+  await env.KV.put(`result:${run.sha}:${job}`, 'running', { expirationTtl: 7 * 86_400 });
+
+  // One nested object: `client_payload` accepts at most ten top-level properties.
+  await dispatch(env, token, {
+    key,
+    sig: await dispatchSignature(spec.repo, run.sha, job, ts, env.RELAY_SECRET),
+    ctx: {
+      job,
+      repo: spec.repo,
+      script: spec.script ?? job,
+      name: spec.name ?? '',
+      args: spec.args ?? '',
+      base: run.base,
+      baseSha: run.baseSha,
+      headRef: run.headRef,
+      pr: run.pr,
+      sha: run.sha,
+      ts,
+    },
+  });
+  await env.WATCHDOG.send(
+    { job, name: spec.name, repo: spec.repo, key, pr: run.pr, sha: run.sha, tries: 0 },
+    { delaySeconds: spec.timeout ?? WATCHDOG_SECONDS },
+  );
 }
 
 async function ingest(request: Request, url: URL, env: Env): Promise<Response> {
@@ -254,9 +274,13 @@ async function done(request: Request, url: URL, env: Env): Promise<Response> {
   if (!timingSafeEqual(await hmac(key, env.RELAY_SECRET), request.headers.get('x-ingest-sig') ?? '')) {
     return text('bad signature', 403);
   }
-  // The marker the watchdog reads. Key is `logs/<job>/<sha>-<ts>-<uuid>`.
+  // The marker the watchdog reads, and the conclusion the run page sorts and colours by.
+  // Key is `logs/<job>/<sha>-<ts>-<uuid>`.
   const { job, sha } = marker(key);
-  if (job && sha) await env.KV.put(`done:${sha}:${job}`, '1', { expirationTtl: 86_400 });
+  if (job && sha) {
+    await env.KV.put(`done:${sha}:${job}`, '1', { expirationTtl: 86_400 });
+    await env.KV.put(`result:${sha}:${job}`, url.searchParams.get('result') ?? 'unknown', { expirationTtl: 7 * 86_400 });
+  }
 
   return env.ROOMS.get(env.ROOMS.idFromName(key)).fetch(new Request(`https://room/${key}/done`, { method: 'POST' }));
 }
@@ -273,6 +297,47 @@ async function view(url: URL, env: Env): Promise<Response> {
   const key = await signed(url, env);
   if (!key) return text('bad signature or expired', 410);
   return viewer(key, url.search);
+}
+
+async function run(url: URL, env: Env): Promise<Response> {
+  // `/r/<sha>` rather than a log key: one page shows every job of that commit.
+  const sha = url.pathname.slice(3);
+  const exp = Number(url.searchParams.get('exp') ?? 0);
+  const ok = await timingSafeEqual(await logSignature(`run/${sha}`, exp, env.RELAY_SECRET), url.searchParams.get('sig') ?? '');
+  if (!sha || !ok) return text('bad signature or expired', 410);
+  if (exp && Date.now() / 1000 > exp) return text('bad signature or expired', 410);
+  return runView(sha, url.search, env);
+}
+
+/**
+ * Reruns a commit's jobs: `mode=failed` only the ones that concluded failure, otherwise all.
+ * Old archives stay; the run page shows the newest attempt per job.
+ */
+async function rerun(url: URL, env: Env): Promise<Response> {
+  const sha = url.pathname.slice('/rerun/'.length);
+  const exp = Number(url.searchParams.get('exp') ?? 0);
+  const sig = url.searchParams.get('sig') ?? '';
+  const ok = sha && (!exp || Date.now() / 1000 <= exp) &&
+    timingSafeEqual(await logSignature(`run/${sha}`, exp, env.RELAY_SECRET), sig);
+  if (!ok) return text('bad signature or expired', 403);
+
+  const failed = url.searchParams.get('mode') === 'failed';
+  const installation = Number((await env.KV.get('installation')) ?? 0);
+  if (!installation) return text('no installation record; push once to record it', 409);
+
+  const targets: JobSpec[] = [];
+  for (const spec of await jobSpecs(env)) {
+    if (failed && (await env.KV.get(`result:${sha}:${spec.id}`)) !== 'failure') continue;
+    targets.push(spec);
+  }
+  if (!targets.length) return json({ started: 0 });
+
+  const token = await installToken(env, env.MIRROR_REPO, { contents: 'write' }, installation);
+  await Promise.all(
+    targets.map((spec) => startJob(env, installation, token, spec, { sha, pr: null, base: null, baseSha: null, headRef: null })),
+  );
+
+  return json({ started: targets.length });
 }
 
 async function archive(url: URL, env: Env): Promise<Response> {
