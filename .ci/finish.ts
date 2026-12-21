@@ -76,12 +76,15 @@ if (job === 'web-build' && existsSync(join(appDir, 'dist'))) {
   if (!pushed.ok) console.log(`::warning::dist upload failed (${pushed.status})`);
 }
 
+// The `plain:` line is the one an agent fetches; the page link needs Access.
+const plain = `${writeBase}/log/${sha}/${job}?exp=${exp}&sig=${sig}`;
 const summary =
   conclusion === 'success'
-    ? `${job} passed. Log: ${detailsUrl}`
+    ? `${job} passed. Log: ${detailsUrl}\n\nplain: ${plain}`
     : [
         `${job} failed at: ${stages.map((s) => `${s.name} (exit ${s.code})`).join(', ')}.`,
         `Log: ${detailsUrl}`,
+        `plain: ${plain}`,
         `Run: ${env.RUN_URL}`,
       ].join('\n\n');
 

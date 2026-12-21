@@ -27,6 +27,12 @@ export class LogRoom extends DurableObject<Env> {
     if (request.headers.get('upgrade') === 'websocket') {
       return this.upgrade(Number(url.searchParams.get('from') ?? 0));
     }
+    // The same ring over plain HTTP, for a client that cannot hold a socket open.
+    if (request.method === 'GET') {
+      const from = Number(url.searchParams.get('from') ?? 0);
+      const tail = this.ring.map((chunk) => chunk.text).join('');
+      return new Response(tail.slice(Math.max(0, from - (this.total - tail.length))));
+    }
 
     const chunk = await request.text();
     if (!chunk) return new Response('empty', { status: 400 });

@@ -31,7 +31,14 @@ export async function logFeed(sha: string, job: string, tail: number | null, env
   if (!key) return new Response('no such job in this run\n', { status: 404 });
 
   const object = await env.LOGS.get(key);
-  if (!object) return new Response('gone\n', { status: 404 });
+  // Still running: the archive is only written on `/done`, so the live ring is the source.
+  if (!object) {
+    const live = await env.ROOMS.get(env.ROOMS.idFromName(key)).fetch(`https://room/${key}/since?from=0`);
+    const body = await live.text();
+    return new Response(tail && tail > 0 ? body.split('\n').slice(-tail).join('\n') : body, {
+      headers: { 'cache-control': 'no-store', 'content-type': PLAIN, 'x-robots-tag': 'noindex' },
+    });
+  }
 
   // Stored gzip with a content-encoding; a run still in flight may hold a plain prefix.
   let body = await new Response(object.body.pipeThrough(new DecompressionStream('gzip'))).text().catch(async () => {
