@@ -48,7 +48,8 @@ jobs:
       CHECK_NAME: ${{ github.event.client_payload.ctx.name }}
       PRIVATE_REPO: lobehub-biz/lobehub-cloud
       VIEWER_BASE: ${{ vars.VIEWER_BASE }}
-      WRITE_BASE: ${{ vars.WRITE_BASE }}
+      CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+      CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
       APP_DIR: ${{ github.workspace }}/app
       FLOOD: ${{ vars.FLOOD }}
       # `runner` is not available in job-level env; the workspace parent is the runner work dir.
@@ -119,11 +120,11 @@ jobs:
           set -euo pipefail
           : > "$CI_LOG"
           : > "$CI_FAILED"
-          echo "INGEST_URL=$WRITE_BASE/ingest/$LOG_KEY" >> "$GITHUB_ENV"
+          echo "INGEST_URL=$VIEWER_BASE/ingest/$LOG_KEY" >> "$GITHUB_ENV"
           echo "INGEST_SIG=$(printf '%s' "$LOG_KEY" | openssl dgst -sha256 -hmac "$RELAY_SECRET" -hex | sed 's/^.* //')" >> "$GITHUB_ENV"
           # Tells the watchdog a runner actually picked this up; a queued run cannot send it.
           curl -sS -o /dev/null -m 10 -H "x-ingest-sig: $(printf '%s' "$LOG_KEY" | openssl dgst -sha256 -hmac "$RELAY_SECRET" -hex | sed 's/^.* //')" \
-            -X POST "$WRITE_BASE/started/$LOG_KEY" || true
+            -X POST -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" "$VIEWER_BASE/started/$LOG_KEY" || true
 
       # `nohup` because each step is its own process group; the pump outlives this step and
       # exits by itself once `$CI_DONE` exists.

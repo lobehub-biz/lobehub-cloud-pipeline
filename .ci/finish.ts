@@ -48,13 +48,16 @@ await writeFile(`${need('CI_LOG')}.gz`, archive);
 const exp = Math.floor(Date.now() / 1000) + 7 * 24 * 3600;
 const sig = sign(`run/${sha}.${exp}`);
 const viewerBase = need('VIEWER_BASE');
-// Writes do not go through Access: only the pages it protects do.
-const writeBase = process.env.WRITE_BASE || viewerBase;
+// Everything is on the Access-protected host now: the token headers are not optional.
+const access = {
+  'CF-Access-Client-Id': need('CF_ACCESS_CLIENT_ID'),
+  'CF-Access-Client-Secret': need('CF_ACCESS_CLIENT_SECRET'),
+};
 const detailsUrl = `${viewerBase}/r/${sha}?exp=${exp}&sig=${sig}`;
 
-const upload = await fetch(`${writeBase}/put/${key}`, {
+const upload = await fetch(`${viewerBase}/put/${key}`, {
   method: 'PUT',
-  headers: { 'x-ingest-sig': sign(key) },
+  headers: { ...access, 'x-ingest-sig': sign(key) },
   body: archive,
 });
 if (!upload.ok) {
@@ -68,7 +71,7 @@ const appDir = process.env.APP_DIR ?? '.';
 if (job === 'web-build' && existsSync(join(appDir, 'dist'))) {
   const bundleKey = `builds/${sha}/dist.tgz`;
   const bundle = gzipSync(await runToBuffer('tar', ['-cf', '-', '-C', appDir, 'dist']), { level: 6 });
-  const pushed = await fetch(`${writeBase}/put/${bundleKey}?type=application/gzip`, {
+  const pushed = await fetch(`${viewerBase}/put/${bundleKey}?type=application/gzip`, {
     method: 'PUT',
     headers: { 'x-ingest-sig': sign(bundleKey) },
     body: bundle,
@@ -77,7 +80,7 @@ if (job === 'web-build' && existsSync(join(appDir, 'dist'))) {
 }
 
 // The `plain:` line is the one an agent fetches; the page link needs Access.
-const plain = `${writeBase}/log/${sha}/${job}?exp=${exp}&sig=${sig}`;
+const plain = `${viewerBase}/log/${sha}/${job}?exp=${exp}&sig=${sig}`;
 const summary =
   conclusion === 'success'
     ? `${job} passed. Log: ${detailsUrl}\n\nplain: ${plain}`
@@ -122,7 +125,7 @@ const closed = existing
 if (!closed.ok) console.log(`::warning::could not close the check (${closed.status})`);
 
 // Tell the room the archive is authoritative; a failed ping only costs a day of idle ring.
-await fetch(`${writeBase}/done/${key}?result=${conclusion}`, { method: 'POST', headers: { 'x-ingest-sig': sign(key) } }).catch(
+await fetch(`${viewerBase}/done/${key}?result=${conclusion}`, { method: 'POST', headers: { 'x-ingest-sig': sign(key) } }).catch(
   () => undefined,
 );
 

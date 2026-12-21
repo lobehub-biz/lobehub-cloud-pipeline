@@ -26,6 +26,8 @@ jobs:
       # Logs live 30 days, build output 7; the numbers are in worker/src/prune.ts.
       - name: Prune expired objects
         env:
-          WRITE_BASE: ${{ vars.WRITE_BASE }}
+          VIEWER_BASE: ${{ vars.VIEWER_BASE }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
           RELAY_SECRET: ${{ secrets.RELAY_SECRET }}
         run: bun .ci/prune.ts

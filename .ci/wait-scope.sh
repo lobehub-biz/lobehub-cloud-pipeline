@@ -4,7 +4,7 @@ set -uo pipefail
 
 deadline=$(( $(date +%s) + ${1:-900} ))
 while [ "$(date +%s)" -lt "$deadline" ]; do
-  if body=$(curl -sS -m 10 -H "x-ingest-sig: $SCOPE_SIG" "${WRITE_BASE:-$VIEWER_BASE}/scope/$SHA") && [ -n "$body" ] && [ "${body:0:1}" = '{' ]; then
+  if body=$(curl -sS -m 10 -H "x-ingest-sig: $SCOPE_SIG" -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" "$VIEWER_BASE/scope/$SHA") && [ -n "$body" ] && [ "${body:0:1}" = '{' ]; then
     printf '%s' "$body"
     exit 0
   fi

@@ -3,14 +3,10 @@ main = "src/index.ts"
 account_id = "d35842305b91be4b48e06ff9a9ad83f5"
 compatibility_date = "2026-01-01"
 compatibility_flags = ["nodejs_compat"]
-workers_dev = true
+workers_dev = false
 preview_urls = false
 
 # Behind Cloudflare Access: the viewer no longer relies on a secret URL.
-[[routes]]
-pattern = "relay.lobe.id"
-custom_domain = true
-
 # The run page and its stages, walled off by Access. Writes stay on the worker route above, so a
 # build never needs an Access token to push a log.
 [[routes]]
@@ -51,7 +47,6 @@ MIRROR_REPO = "lobehub-biz/lobehub-cloud-pipeline"
 APP_ID = "6272216"
 DAILY_CAP = "120"
 VIEWER_BASE = "https://ci-replay.lobe.li"
-RELAY_BASE = "https://relay.lobe.id"
 
 # Secrets, set with `wrangler secret put`:
 #   GH_WEBHOOK_SECRET  — the App's webhook secret

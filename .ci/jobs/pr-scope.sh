@@ -5,9 +5,9 @@ set -uo pipefail
 
 wcontent=false wcompat=false wtests=false chtests=false skip=false
 publish() {
-  curl -sS -o /dev/null -m 15 -X PUT -H 'content-type: application/json' -H "x-ingest-sig: $SCOPE_SIG" \
+  curl -sS -o /dev/null -m 15 -X PUT -H 'content-type: application/json' -H "x-ingest-sig: $SCOPE_SIG" -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" \
     --data-binary "{\"workspace-content\":$wcontent,\"workspace-compat\":$wcompat,\"workspace-tests\":$wtests,\"channel-tests\":$chtests,\"skip-tests\":$skip}" \
-    "${WRITE_BASE:-$VIEWER_BASE}/scope/$SHA"
+    "$VIEWER_BASE/scope/$SHA"
 }
 
 if ! files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[].filename') || [ -z "$files" ]; then
