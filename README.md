@@ -1,38 +1,92 @@
-# lobehub-cloud-build
+# lobehub-cloud-pipeline
 
-A build companion for the private [`lobehub-cloud`](https://github.com/lobehub-biz/lobehub-cloud)
-repository.
+The build plane for [`lobehub-cloud`](https://github.com/lobehub-biz/lobehub-cloud): which stages a
+pull request runs, in what order, and how their output reaches a reader.
 
-No application source lives here. What lives here is the workflow and the scripts it runs; the
-private repository is checked out into `app/` for the duration of a job and dropped afterwards.
+Job definitions live here rather than in the application repository on purpose. A pull request under
+test cannot edit the workflow that judges it, and a stage can be changed or added without touching
+product source.
 
-## Triggering
+## How a run starts
 
-A GitHub App on the private repository asks a relay (Cloudflare Worker) to dispatch `build` here.
-The dispatch carries a commit SHA and a job id, plus an HMAC over `sha.job.timestamp` valid for five
-minutes.
+1. A push or a ready-for-review transition on `lobehub-cloud` fires our GitHub App.
+2. The App's receiver (a Cloudflare Worker, [`worker/`](./worker)) verifies the webhook, opens one
+   `in_progress` check per stage, and dispatches this repository with a commit SHA and a job id.
+3. The dispatch carries an HMAC over `sha.job.timestamp`, valid for five minutes. The workflow
+   refuses anything stale or unsigned.
 
-The workflow file is read from this repository's default branch, so the pull request under test
-cannot change it.
-
-Draft pull requests are not built. Marking one ready builds it, and so does every push after that.
+The workflow file is read from this repository's default branch. Draft pull requests are not built;
+marking one ready builds it, and so does every push after that.
 
 ## Jobs
 
-| Job | What it does |
-| --- | --- |
-| `web-build` | installs, builds the web app, uploads the dist to R2 |
-| `size-gate` | compares the build against the size baseline kept in the private repository |
+| Job | Script | What it does |
+| --- | --- | --- |
+| `web-build` | `web-build.sh` | installs, builds the SPA, uploads `dist` to R2 |
+| `size-gate` | `size-gate.sh` | compares the bundle against the size baseline |
+| `test-packages` | `test-packages.sh` | workspace package tests against a Postgres service |
+| `test-app-1`, `test-app-2` | `test-app-shard.sh` | application test suite, split in two shards |
+| `pr-gates` | `pr-gates.sh` | file-size and dangling-reference gates |
+| `pr-scope` | `pr-scope.sh` | publishes which paths the change touches |
+| `check-submodule` | `check-submodule.sh` | refuses a submodule bump without its paired pull request |
 
-`size-gate` is a required status check on the private repository.
+`size-gate` and `pr-gates` are required status checks on the application repository.
+
+Stages are independent GitHub runs. A job that needs another job's decision reads it from
+`/scope/<sha>`: `pr-scope` publishes, the others wait with `wait-scope.sh` and fall back to the full
+suite rather than to silence.
+
+## Relay
+
+[`worker/`](./worker) is the Cloudflare Worker behind the App: webhook intake, HMAC minting, the
+watchdog queue, and the reader. It is the only part of this repository that runs at request time.
+
+- `POST /webhook` — verified webhook intake, dispatches the jobs of one commit
+- `POST /rerun/<sha>` — rerun the failed stages, or all of them
+- `/r/<sha>`, `/v/<key>`, `/a/<key>` — run page, one stage, one archive
+- `/ingest`, `/put`, `/done`, `/started`, `/scope` — the write side, used by the jobs themselves
+
+The reader is walled by Cloudflare Access; the write side stays on an unwalled host so a build never
+needs an Access token. Both hosts are signed with the same secret, so a URL is useless without it.
+
+```
+wrangler deploy           # from worker/
+wrangler tail             # watch it
+```
+
+## Running a stage locally
+
+The scripts assume the runner's environment. To run one by hand:
+
+```bash
+export APP_DIR=/path/to/lobehub-cloud   # the checkout the script works in
+export CI_LOG=/tmp/stage.log            # where its output is captured
+export CI_FAILED=/tmp/stage.failed      # exit codes, read by the reporter
+.ci/exec.sh web-build .ci/jobs/web-build.sh
+```
+
+`exec.sh` wraps every command so output goes to the log file, the exit code is recorded, and one
+`::error` line still reaches the run summary. `packages/protocol` holds the payload and job shapes
+shared by the dispatcher and the workflow.
 
 ## Output
 
-Build logs go to a private R2 bucket, gzipped, one object per job. The check run points at a signed
-viewer URL rather than at the run page.
+Build logs go to a private R2 bucket, gzipped, one object per job. The realtime ring is only a live
+tail; once a run closes, the archive is the only copy, and a viewer opened afterwards backfills from
+it. Both are gzipped through a redactor that strips SAS tokens, connection strings and GitHub
+credentials before they leave the runner.
 
-The check is created as `in_progress` before the dispatch, so its link works while the log is still
-being written; the workflow closes it afterwards, with a link valid for 7 days.
+Each check is created `in_progress` before its dispatch, so the link works while the log is still
+being written; the workflow closes it afterwards with a link that outlives the run.
+
+## Retention
+
+| Object | Rule |
+| --- | --- |
+| `logs/**` | 30 days; the link issued at the end of the run stays valid 7 |
+| `builds/**` | 7 days |
+| incomplete multipart uploads | aborted after 7 days |
+| the realtime ring | dropped on `/done`, or by a 24-hour alarm if a run dies |
 
 ## Adding a job
 
@@ -51,40 +105,3 @@ wrangler kv key put --binding=KV --remote jobs '[
 - `script` lets several jobs share one script (shards); `args` goes to it.
 - `name` is the check name. Required-check rulesets match names, so a moved job keeps its old one.
 - `timeout` is seconds before the watchdog first looks.
-
-A job that needs another job's decision reads it from `/scope/<sha>`, since a GitHub job output does
-not survive into a foreign run: `pr-scope` publishes, the others wait with `wait-scope.sh` and fall
-back to the full suite rather than to silence.
-
-## Viewer
-
-The stage page is an xterm terminal on the WebGL renderer, sized by `FitAddon`. It stays on the last
-line while the reader is at the bottom and stops when they scroll up; the `latest` pill returns.
-`⌘F` / `Ctrl+F` searches, `Enter` and `⇧Enter` step through hits, `Esc` closes.
-
-## Retention
-
-| Object | Rule |
-| --- | --- |
-| `logs/**` | 30 days; the link issued at the end of the run stays valid 7 |
-| `builds/**` | 7 days |
-| incomplete multipart uploads | aborted after 7 days |
-| the realtime ring | dropped on `/done`, or by a 24-hour alarm if a run dies |
-
-The ring is only the live tail. After `/done` the archive is the only copy and a viewer opened later
-backfills from it.
-
-## State
-
-The path works end to end on a real pull request: signature verified, private repository checked out
-into `app/`, install, `build:spa` / `size-gate`, log archived, both checks reported with a signed
-link.
-
-Triggering is draft-based. The App is still missing `pull_requests: write`, so it cannot apply the
-`ci:build` label itself; that label survives only as a "run it now" switch.
-
-Required status checks are not enabled on the private repository yet.
-
-## License
-
-[MIT](./LICENSE)

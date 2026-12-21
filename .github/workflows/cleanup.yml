@@ -1,0 +1,31 @@
+name: cleanup
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: cleanup
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  prune:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      # Logs live 30 days, build output 7; the numbers are in worker/src/prune.ts.
+      - name: Prune expired objects
+        env:
+          WRITE_BASE: ${{ vars.WRITE_BASE }}
+          RELAY_SECRET: ${{ secrets.RELAY_SECRET }}
+        run: bun .ci/prune.ts

@@ -12,6 +12,7 @@ while [ ! -f "$CI_DONE" ]; do
   [ -n "${size:-}" ] && [ "$size" -gt "$position" ] || continue
 
   tail -c "+$((position + 1))" "$CI_LOG" | head -c "$((size - position))" |
+    bun "$(dirname "$0")/../packages/redact/index.ts" |
     curl -sS --fail-with-body -m 20 -H 'Expect:' -H "x-ingest-sig: $INGEST_SIG" \
       -X POST --data-binary @- "$INGEST_URL" || true
 

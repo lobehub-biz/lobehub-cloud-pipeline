@@ -1,0 +1,4 @@
+# Every stage is owned by whoever can judge a red one.
+/.ci/ @Innei
+/worker/ @Innei
+/.github/ @Innei

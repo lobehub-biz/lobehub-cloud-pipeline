@@ -1,6 +1,7 @@
 import { dispatchSignature, hmac, logSignature, timingSafeEqual, verifyGithub } from './crypto';
 import { DEFAULT_JOBS, JOBS_KEY, LABEL, WATCHDOG_RETRY_SECONDS, WATCHDOG_SECONDS, WATCHDOG_TRIES, type Env, type JobSpec, type WatchdogMessage } from './env';
 import { addLabel, closeCheck, createCheck, dispatch, installToken } from './github';
+import { prune } from './prune';
 import { runView } from './run';
 import { viewer } from './viewer';
 
@@ -38,6 +39,7 @@ export default {
     if (url.pathname.startsWith('/v/')) return view(url, env);
     if (url.pathname.startsWith('/r/')) return run(url, env);
     if (url.pathname.startsWith('/rerun/') && request.method === 'POST') return rerun(url, env);
+    if (url.pathname === '/prune' && request.method === 'POST') return pruned(url, env);
     if (url.pathname.startsWith('/a/')) return archive(url, env);
 
     return text('not found', 404);
@@ -338,6 +340,13 @@ async function rerun(url: URL, env: Env): Promise<Response> {
   );
 
   return json({ started: targets.length });
+}
+
+async function pruned(url: URL, env: Env): Promise<Response> {
+  const day = url.searchParams.get('day') ?? '';
+  const ok = day && timingSafeEqual(await hmac(`prune.${day}`, env.RELAY_SECRET), url.searchParams.get('sig') ?? '');
+  if (!ok) return text('bad signature', 403);
+  return prune(env);
 }
 
 async function archive(url: URL, env: Env): Promise<Response> {

@@ -1,0 +1,37 @@
+name: Stage request
+description: Add, change or retire a build stage
+labels: [pipeline]
+body:
+  - type: input
+    id: id
+    attributes:
+      label: Stage id
+      description: Lowercase, unique per dispatch; it names the log key.
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What it checks
+      description: One or two sentences. Someone reading a red PR should understand it here.
+    validations:
+      required: true
+  - type: textarea
+    id: fail
+    attributes:
+      label: What a failure means
+      description: Which change should turn this red, and which should not.
+    validations:
+      required: true
+  - type: input
+    id: timeout
+    attributes:
+      label: Timeout in seconds
+      description: Leave empty for the default. The watchdog fires once, then retries.
+  - type: checkboxes
+    id: required
+    attributes:
+      label: Required check
+      options:
+        - label: This stage should block merging
+        - label: It needs another stage's `/scope` decision first

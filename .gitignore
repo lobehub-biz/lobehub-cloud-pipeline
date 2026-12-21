@@ -3,3 +3,8 @@ node_modules
 worker/node_modules
 .artideck
 .wrangler
+
+# Published by pr-scope while a run is in flight
+worker/scopes/*.json
+
+node_modules

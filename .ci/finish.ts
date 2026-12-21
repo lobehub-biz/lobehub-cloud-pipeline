@@ -37,7 +37,9 @@ const stages = failed
   });
 const conclusion = stages.length === 0 ? 'success' : 'failure';
 
-const log = await readFile(need('CI_LOG')).catch(() => Buffer.from('(no output)\n'));
+import { redact } from '../packages/redact';
+
+const log = redact((await readFile(need('CI_LOG')).catch(() => Buffer.from('(no output)\n'))).toString());
 const archive = gzipSync(log, { level: 9 });
 await writeFile(`${need('CI_LOG')}.gz`, archive);
 
@@ -57,7 +59,7 @@ const upload = await fetch(`${writeBase}/put/${key}`, {
 });
 if (!upload.ok) {
   console.log(`::error::log upload failed (${upload.status}); tail follows`);
-  console.log(log.toString('utf8').split('\n').slice(-50).join('\n'));
+  console.log(String(log).split('\n').slice(-50).join('\n'));
 }
 
 // The build output goes next to the log: public GitHub artifacts are downloadable by any

@@ -47,7 +47,7 @@ bucket_name = "lobehub-cloud-build-logs"
 
 [vars]
 PRIVATE_REPO = "lobehub-biz/lobehub-cloud"
-MIRROR_REPO = "lobehub-biz/lobehub-cloud-build"
+MIRROR_REPO = "lobehub-biz/lobehub-cloud-pipeline"
 APP_ID = "6272216"
 DAILY_CAP = "120"
 VIEWER_BASE = "https://ci-replay.lobe.li"

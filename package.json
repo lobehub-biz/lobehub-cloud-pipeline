@@ -1,0 +1,14 @@
+{
+  "name": "lobehub-cloud-pipeline",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "bun test .ci",
+    "redact": "bun packages/redact/index.ts"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.5.0",
+    "typescript": "^7.1.2"
+  }
+}

@@ -1,0 +1,28 @@
+name: Run problem
+description: A stage failed for the wrong reason, hung, or its log is unreadable
+labels: [bug]
+body:
+  - type: input
+    id: link
+    attributes:
+      label: Run link
+      description: The check's details link. It is signed and expires, so paste the whole URL.
+    validations:
+      required: true
+  - type: dropdown
+    id: what
+    attributes:
+      label: What went wrong
+      options:
+        - Failed though the change was fine
+        - Passed though the change was broken
+        - Hung or timed out
+        - Log is truncated, empty or unreadable
+        - Check never appeared
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details
+      description: What the log shows around the problem, if anything.
