@@ -87,7 +87,7 @@ Nothing here grows forever:
 
 | Object | Rule |
 | --- | --- |
-| `logs/**` | expires after 30 days |
+| `logs/**` | expires after 30 days; the check link handed out at the end stays valid 7 days |
 | `builds/**` | expires after 7 days |
 | incomplete multipart uploads | aborted after 7 days |
 | the realtime ring | dropped when the run calls `/done`; a 24-hour alarm is the backstop for a run that dies without calling it |

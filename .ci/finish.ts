@@ -41,7 +41,9 @@ const log = await readFile(need('CI_LOG')).catch(() => Buffer.from('(no output)\
 const archive = gzipSync(log, { level: 9 });
 await writeFile(`${need('CI_LOG')}.gz`, archive);
 
-const exp = Math.floor(Date.now() / 1000) + 3600;
+// The finished check link outlives the run: 7 days, matching how long a build artifact is kept
+// (the log object itself lives 30). The link issued while running stays at an hour.
+const exp = Math.floor(Date.now() / 1000) + 7 * 24 * 3600;
 const sig = sign(`${key}.${exp}`);
 const viewerBase = need('VIEWER_BASE');
 const detailsUrl = `${viewerBase}/v/${key}?exp=${exp}&sig=${sig}`;
