@@ -4,7 +4,7 @@
 # still happen; the exit code is kept for the conclusion.
 set -uo pipefail
 
-# The checked-out private repository; the script itself lives on the mirror repository.
+# APP_DIR is the checked-out application; the script itself comes from the pipeline repository.
 [ -n "${APP_DIR:-}" ] && cd "$APP_DIR"
 
 name=$1
