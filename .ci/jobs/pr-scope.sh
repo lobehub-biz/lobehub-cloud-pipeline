@@ -7,7 +7,7 @@ wcontent=false wcompat=false wtests=false chtests=false skip=false
 publish() {
   curl -sS -o /dev/null -m 15 -X PUT -H 'content-type: application/json' -H "x-ingest-sig: $SCOPE_SIG" \
     --data-binary "{\"workspace-content\":$wcontent,\"workspace-compat\":$wcompat,\"workspace-tests\":$wtests,\"channel-tests\":$chtests,\"skip-tests\":$skip}" \
-    "$VIEWER_BASE/scope/$SHA"
+    "${WRITE_BASE:-$VIEWER_BASE}/scope/$SHA"
 }
 
 if ! files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[].filename') || [ -z "$files" ]; then
