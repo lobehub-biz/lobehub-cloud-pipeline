@@ -16,8 +16,11 @@ export interface Env {
 }
 
 export interface WatchdogMessage {
-  /** Absent for the timeout itself; `probe` is the early "did a runner take it" check. */
-  kind?: 'probe';
+  /**
+   * Absent for the timeout itself. `probe` asks whether a runner took the job; `ensure` asks whether
+   * the checks were opened at all, for events that never reached the dispatch.
+   */
+  kind?: 'probe' | 'ensure';
   job: string;
   name?: string;
   repo: string;
@@ -39,6 +42,9 @@ export interface WatchdogMessage {
 
 /** How long a dispatched job may sit without a `started` marker before it is moved to another pool. */
 export const PROBE_SECONDS = 60;
+
+/** How long after a push the checks must exist. A dropped event leaves none, and nothing retries it. */
+export const ENSURE_SECONDS = 180;
 
 /**
  * One entry per dispatched run. The list lives in KV under `jobs` rather than in code: jobs are

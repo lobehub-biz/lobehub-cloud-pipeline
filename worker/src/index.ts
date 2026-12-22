@@ -1,5 +1,5 @@
 import { dispatchSignature, hmac, logSignature, timingSafeEqual, verifyGithub } from './crypto';
-import { DEFAULT_JOBS, JOBS_KEY, LABEL, pools, PROBE_SECONDS, WATCHDOG_RETRY_SECONDS, WATCHDOG_SECONDS, WATCHDOG_TRIES, type Env, type JobSpec, type Pool, type WatchdogMessage } from './env';
+import { DEFAULT_JOBS, JOBS_KEY, LABEL, pools, ENSURE_SECONDS, PROBE_SECONDS, WATCHDOG_RETRY_SECONDS, WATCHDOG_SECONDS, WATCHDOG_TRIES, type Env, type JobSpec, type Pool, type WatchdogMessage } from './env';
 import { addLabel, closeCheck, createCheck, dispatch, installToken, updateSummary } from './github';
 import { jobSpecs } from './jobs';
 import { logFeed, logList } from './logfeed';
@@ -64,6 +64,37 @@ export default {
 
       // Superseded by a newer commit: the check is already closed as cancelled.
       if (await env.KV.get(`cancel:${sha}:${job}`)) {
+        message.ack();
+        continue;
+      }
+
+      // The checks themselves: a push whose event was dropped leaves a red commit with no run behind
+      // it, which no timeout can reach because nothing opened a check.
+      if (body.kind === 'ensure') {
+        if (await env.KV.get(`cancel:${sha}:`)) {
+          message.ack();
+          continue;
+        }
+
+        const missing: JobSpec[] = [];
+        for (const spec of await jobSpecs(env)) {
+          if (!(await env.KV.get(`runkey:${sha}:${spec.id}`))) missing.push(spec);
+        }
+
+        if (missing.length) {
+          await Promise.all(
+            missing.map((spec) =>
+              startJob(env, body.installationId, spec, {
+                sha,
+                pr: body.pr,
+                base: body.base ?? null,
+                baseSha: body.baseSha ?? null,
+                headRef: body.headRef ?? null,
+                installationId: body.installationId,
+              }),
+            ),
+          );
+        }
         message.ack();
         continue;
       }
@@ -191,6 +222,15 @@ async function webhook(request: Request, env: Env): Promise<Response> {
   await Promise.all(
     specs.map((spec) => startJob(env, body.installation?.id, spec, { sha, pr: number, base, baseSha: pr?.base?.sha ?? null, headRef: pr?.head?.ref ?? null, installationId: body.installation?.id })),
   );
+
+  // An empty push can land without a usable `pull_request` event at all, and then no check exists to
+  // time out. Three minutes later, anything still missing is opened here.
+  if (pr) {
+    await env.WATCHDOG.send(
+      { kind: 'ensure', job: '', repo: body.repository.full_name, key: '', pr: number, sha, tries: 0, base, baseSha: pr.base?.sha ?? null, headRef: pr.head?.ref ?? null, installationId: body.installation?.id },
+      { delaySeconds: ENSURE_SECONDS },
+    );
+  }
 
   return text('', 202);
 }
