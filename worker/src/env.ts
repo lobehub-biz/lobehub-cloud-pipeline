@@ -50,8 +50,8 @@ export const DEFAULT_JOBS: JobSpec[] = [
 ];
 
 export const LABEL = 'ci:build';
-export const WATCHDOG_SECONDS = 20 * 60;
+export const WATCHDOG_SECONDS = 10 * 60;
 /** Extra waits granted while the dispatch's run is still queued or running. */
-export const WATCHDOG_RETRY_SECONDS = 10 * 60;
-export const WATCHDOG_TRIES = 6;
+export const WATCHDOG_RETRY_SECONDS = 5 * 60;
+export const WATCHDOG_TRIES = 1;
 export const VIEWER_TTL_SECONDS = 60 * 60;

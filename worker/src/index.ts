@@ -62,6 +62,12 @@ export default {
         continue;
       }
 
+      // Superseded by a newer commit: the check is already closed as cancelled.
+      if (await env.KV.get(`cancel:${sha}:${job}`)) {
+        message.ack();
+        continue;
+      }
+
       // A queued runner is not a stuck one, and an org can queue for a long time, so the first
       // deadline only starts a countdown instead of reporting. Both states are named separately
       // because they are fixed differently: one by freeing runners, the other by reading logs.
@@ -139,6 +145,17 @@ async function webhook(request: Request, env: Env): Promise<Response> {
   if (used >= Number(env.DAILY_CAP)) return text('daily cap reached', 429);
   await env.KV.put(`quota:${day}`, String(used + 1), { expirationTtl: 172_800 });
 
+  // A push to the same PR supersedes the previous commit. Its checks are closed here, so the
+  // watchdog never has to call a cancelled job stuck.
+  if (pr) {
+    const previous = await env.KV.get(`head:${pr.number}`);
+    if (previous && previous !== pr.head.sha) {
+      const specs = await jobSpecs(env);
+      await cancelStale(env, body.installation?.id, specs, body.repository.full_name, previous);
+    }
+    await env.KV.put(`head:${pr.number}`, pr.head.sha, { expirationTtl: 7 * 86_400 });
+  }
+
   const sha: string = pr?.head.sha ?? body.after;
   const number: number | null = pr?.number ?? null;
   const base: string | null = pr?.base?.ref ?? null;
@@ -152,6 +169,30 @@ async function webhook(request: Request, env: Env): Promise<Response> {
   );
 
   return text('', 202);
+}
+
+/**
+ * Closes what the previous commit left open. GitHub cancels the runs themselves (the workflow's
+ * concurrency group); this is the half GitHub cannot do, because it does not know our checks.
+ */
+async function cancelStale(env: Env, installationId: number | undefined, specs: JobSpec[], repo: string, sha: string) {
+  const checks = await installToken(env, repo, { checks: 'write' }, installationId);
+
+  for (const spec of specs) {
+    const job = spec.id;
+    if (await env.KV.get(`done:${sha}:${job}`)) continue;
+
+    const key = await env.KV.get(`runkey:${sha}:${job}`);
+    await env.KV.put(`cancel:${sha}:${job}`, '1', { expirationTtl: 86_400 });
+    await closeCheck(env, checks, spec.repo, sha, checkName(job, spec.name), {
+      conclusion: 'cancelled',
+      title: `${job} cancelled`,
+      summary: 'A newer commit arrived on this pull request.',
+    }, key ?? undefined);
+
+    // Releases the ring and the subscriber count; nothing else will call `/done` now.
+    if (key) await env.ROOMS.get(env.ROOMS.idFromName(key)).fetch(`https://room/${key}/done`, { method: 'POST' });
+  }
 }
 
 type Run = { sha: string; pr: number | null; base: string | null; baseSha: string | null; headRef: string | null };
@@ -180,7 +221,7 @@ async function startJob(env: Env, installationId: number | undefined, token: str
   await env.KV.put(`result:${run.sha}:${job}`, 'running', { expirationTtl: 7 * 86_400 });
 
   // One nested object: `client_payload` accepts at most ten top-level properties.
-  await dispatch(env, token, {
+  const payload = {
     key,
     sig: await dispatchSignature(spec.repo, run.sha, job, ts, env.RELAY_SECRET),
     ctx: {
@@ -196,7 +237,20 @@ async function startJob(env: Env, installationId: number | undefined, token: str
       sha: run.sha,
       ts,
     },
-  });
+  };
+
+  try {
+    await dispatch(env, token, payload);
+  } catch (error) {
+    await closeCheck(env, checks, spec.repo, run.sha, checkName(job, spec.name), {
+      conclusion: 'failure',
+      title: `${job} could not be dispatched`,
+      summary: `${error instanceof Error ? error.message : error}\n\nNothing ran, so this is the relay or the API, not the change.`,
+    }, key);
+    await env.KV.put(`result:${run.sha}:${job}`, 'dispatch-failed', { expirationTtl: 7 * 86_400 });
+    return;
+  }
+
   await env.WATCHDOG.send(
     { job, name: spec.name, repo: spec.repo, key, pr: run.pr, sha: run.sha, tries: 0 },
     { delaySeconds: spec.timeout ?? WATCHDOG_SECONDS },

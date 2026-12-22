@@ -138,11 +138,24 @@ export async function addLabel(env: Env, token: string, issue: number, label: st
   if (!response.ok) console.log(`label failed: ${response.status} ${await response.text()}`);
 }
 
+/**
+ * Dispatches a job, retrying once. A dropped dispatch is invisible otherwise: the check exists, no
+ * run ever does, and only the watchdog notices eighty minutes later.
+ */
 export async function dispatch(env: Env, token: string, payload: Record<string, unknown>) {
-  const response = await fetch(`${API}/repos/${env.MIRROR_REPO}/dispatches`, {
-    method: 'POST',
-    headers: { ...HEADERS, authorization: `Bearer ${token}` },
-    body: JSON.stringify({ event_type: 'build', client_payload: payload }),
-  });
-  if (!response.ok) throw new Error(`dispatch failed: ${response.status} ${await response.text()}`);
+  let last = '';
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const response = await fetch(`${API}/repos/${env.MIRROR_REPO}/dispatches`, {
+      method: 'POST',
+      headers: { ...HEADERS, authorization: `Bearer ${token}` },
+      body: JSON.stringify({ event_type: 'build', client_payload: payload }),
+    });
+    if (response.ok) return;
+
+    last = `${response.status} ${await response.text()}`;
+    if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 2000));
+  }
+
+  throw new Error(`dispatch failed twice: ${last}`);
 }
