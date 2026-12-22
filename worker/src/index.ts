@@ -166,7 +166,7 @@ export default {
             ? 'The run started but never reached its reporting step.'
             : 'No runner picked the job up at all — the queue is the thing to look at.',
           `Waited ${(WATCHDOG_SECONDS + WATCHDOG_TRIES * WATCHDOG_RETRY_SECONDS) / 60} minutes.`,
-          pr ? `PR #${pr} can be merged past this once investigated.` : '',
+          pr ? `PR #${pr} can be retried from the run page, or merged past once investigated.` : '',
         ]
           .filter(Boolean)
           .join(' '),
@@ -346,10 +346,20 @@ async function startJob(env: Env, installationId: number | undefined, spec: JobS
   // still has to be re-runnable without a push.
   const runExp = Math.floor(Date.now() / 1000) + 7 * 86_400;
   const detailsUrl = `${env.VIEWER_BASE}/r/${run.sha}?exp=${runExp}&sig=${await logSignature(`run/${run.sha}`, runExp, env.RELAY_SECRET)}`;
+  // Every running summary carries the same shape, the retry hint included: a red check is the one
+  // place a person looks, and the run page is where the retry lives.
+  const summaryFor = async (poolId: string) =>
+    [
+      `\`${run.sha}\`${run.pr ? ` · #${run.pr}` : ''}`,
+      `pool: ${poolId}`,
+      `log: ${env.VIEWER_BASE}/log/${run.sha}/${job}?exp=${exp}&sig=${await logSignature(`run/${run.sha}`, exp, env.RELAY_SECRET)}`,
+      '**Stuck or red?** Retry from the run page above. Push only if the change itself is wrong — a push supersedes this run.',
+    ].join('\n\n');
+
   await createCheck(env, checks, spec.repo, run.sha, checkName(job, spec.name), {
     detailsUrl,
     status: 'in_progress',
-    summary: `\`${run.sha}\`${run.pr ? ` · #${run.pr}` : ''}\n\nlog: ${env.VIEWER_BASE}/log/${run.sha}/${job}?exp=${exp}&sig=${await logSignature(`run/${run.sha}`, exp, env.RELAY_SECRET)}`,
+    summary: await summaryFor(candidates[0].id),
     title: 'running',
   });
   await env.KV.put(`runkey:${run.sha}:${job}`, key, { expirationTtl: 7 * 86_400 });
@@ -376,8 +386,7 @@ async function startJob(env: Env, installationId: number | undefined, spec: JobS
 
   // The check opens before a pool is known; the summary records one as soon as a pool takes it.
   const notePool = async (poolId: string) => {
-    const summary = `\`${run.sha}\`${run.pr ? ` · #${run.pr}` : ''}\n\npool: ${poolId}\n\nlog: ${env.VIEWER_BASE}/log/${run.sha}/${job}?exp=${exp}&sig=${await logSignature(`run/${run.sha}`, exp, env.RELAY_SECRET)}`;
-    await updateSummary(env, checks, spec.repo, run.sha, checkName(job, spec.name), summary);
+    await updateSummary(env, checks, spec.repo, run.sha, checkName(job, spec.name), await summaryFor(poolId));
   };
 
   // Two attempts across pools: the second pool is the fallback for a dead first one.
