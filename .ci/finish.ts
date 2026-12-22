@@ -73,7 +73,7 @@ if (job === 'web-build' && existsSync(join(appDir, 'dist'))) {
   const bundle = gzipSync(await runToBuffer('tar', ['-cf', '-', '-C', appDir, 'dist']), { level: 6 });
   const pushed = await fetch(`${viewerBase}/put/${bundleKey}?type=application/gzip`, {
     method: 'PUT',
-    headers: { 'x-ingest-sig': sign(bundleKey) },
+    headers: { ...access, 'x-ingest-sig': sign(bundleKey) },
     body: bundle,
   });
   if (!pushed.ok) console.log(`::warning::dist upload failed (${pushed.status})`);
@@ -124,9 +124,15 @@ const closed = existing
   : await fetch(`${api}/repos/${repo}/check-runs`, { method: 'POST', headers, body });
 if (!closed.ok) console.log(`::warning::could not close the check (${closed.status})`);
 
-// Tell the room the archive is authoritative; a failed ping only costs a day of idle ring.
-await fetch(`${viewerBase}/done/${key}?result=${conclusion}`, { method: 'POST', headers: { 'x-ingest-sig': sign(key) } }).catch(
-  () => undefined,
-);
+// Tell the room the archive is authoritative, and write the marker the watchdog reads: without
+// it the watchdog closes this check again as timed out, over the result written above. Access
+// answers a request without the token with a login redirect, which `fetch` does not count as
+// an error, so check the status instead of only catching.
+const finished = await fetch(`${viewerBase}/done/${key}?result=${conclusion}`, {
+  method: 'POST',
+  headers: { ...access, 'x-ingest-sig': sign(key) },
+  redirect: 'manual',
+}).catch(() => undefined);
+if (!finished?.ok) console.log(`::warning::could not mark the run done (${finished?.status ?? 'network error'})`);
 
 console.log(`::notice::${job} ${conclusion}`);
