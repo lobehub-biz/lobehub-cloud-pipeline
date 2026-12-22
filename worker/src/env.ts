@@ -95,7 +95,7 @@ export function pools(env: Env): Pool[] {
   }
 }
 
-export const WATCHDOG_SECONDS = 10 * 60;
+export const WATCHDOG_SECONDS = 60;
 /** Extra waits granted while the dispatch's run is still queued or running. */
 export const WATCHDOG_RETRY_SECONDS = 5 * 60;
 export const WATCHDOG_TRIES = 1;

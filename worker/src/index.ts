@@ -217,11 +217,18 @@ async function webhook(request: Request, env: Env): Promise<Response> {
     return empty();
   }
 
-  // One counter per day: the shape of an abusive account is a lot of runs, not deep ones.
+  const sha: string = pr?.head.sha ?? body.after;
+
+  // One counter per day, and one count per commit: GitHub redelivers the same event (opened, then
+  // synchronize within seconds) and a redelivery must not spend the budget twice.
   const day = new Date().toISOString().slice(0, 10);
-  const used = Number((await env.KV.get(`quota:${day}`)) ?? 0);
-  if (used >= Number(env.DAILY_CAP)) return text('daily cap reached', 429);
-  await env.KV.put(`quota:${day}`, String(used + 1), { expirationTtl: 172_800 });
+  const seen = `quota_seen:${sha}`;
+  if (!(await env.KV.get(seen))) {
+    const used = Number((await env.KV.get(`quota:${day}`)) ?? 0);
+    if (used >= Number(env.DAILY_CAP)) return text('daily cap reached', 429);
+    await env.KV.put(`quota:${day}`, String(used + 1), { expirationTtl: 172_800 });
+    await env.KV.put(seen, '1', { expirationTtl: 172_800 });
+  }
 
   // A push to the same PR supersedes the previous commit. Its checks are closed here, so the
   // watchdog never has to call a cancelled job stuck.
@@ -234,7 +241,6 @@ async function webhook(request: Request, env: Env): Promise<Response> {
     await env.KV.put(`head:${pr.number}`, pr.head.sha, { expirationTtl: 7 * 86_400 });
   }
 
-  const sha: string = pr?.head.sha ?? body.after;
   const number: number | null = pr?.number ?? null;
   const base: string | null = pr?.base?.ref ?? null;
   if (body.installation?.id) await env.KV.put('installation', String(body.installation.id));
