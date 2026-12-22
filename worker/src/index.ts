@@ -125,6 +125,27 @@ export default {
         continue;
       }
 
+      // Before calling it dead, try once more. Kicking off a countdown here already happened for the
+      // first attempt, so a retry costs a dispatch and can still turn a run that never reached the
+      // workflow into a green one — the state every timeout so far was in.
+      const attempt = body.tried ?? [];
+      const from = body.pool;
+      if (attempt.length < 2) {
+        const ranked = await pickPool(env);
+        const next = ranked.find((pool) => !attempt.includes(pool.id)) ?? ranked[0];
+
+        if (next) {
+          try {
+            await redispatch(env, body, next, attempt);
+            if (from) await safe(() => bumpFlight(env, from, -1));
+            message.ack();
+            continue;
+          } catch {
+            /* fall through to the dead branch */
+          }
+        }
+      }
+
       // A queued runner is not a stuck one, and an org can queue for a long time, so the first
       // deadline only starts a countdown instead of reporting. Both states are named separately
       // because they are fixed differently: one by freeing runners, the other by reading logs.
@@ -334,7 +355,10 @@ async function startJob(env: Env, installationId: number | undefined, spec: JobS
   // The check exists before the run does, so its details link works while the log is still being
   // written; the run page needs the key before anything is written, so it lives in KV for the run.
   const exp = Math.floor(Date.now() / 1000) + 3600;
-  const detailsUrl = `${env.VIEWER_BASE}/r/${run.sha}?exp=${exp}&sig=${await logSignature(`run/${run.sha}`, exp, env.RELAY_SECRET)}`;
+  // The run page is the retry door, so it outlives the log link: a timeout found the next morning
+  // still has to be re-runnable without a push.
+  const runExp = Math.floor(Date.now() / 1000) + 7 * 86_400;
+  const detailsUrl = `${env.VIEWER_BASE}/r/${run.sha}?exp=${runExp}&sig=${await logSignature(`run/${run.sha}`, runExp, env.RELAY_SECRET)}`;
   await createCheck(env, checks, spec.repo, run.sha, checkName(job, spec.name), {
     detailsUrl,
     status: 'in_progress',
