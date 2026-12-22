@@ -1,5 +1,5 @@
 import { dispatchSignature, hmac, logSignature, timingSafeEqual, verifyGithub } from './crypto';
-import { DEFAULT_JOBS, JOBS_KEY, LABEL, pools, WATCHDOG_RETRY_SECONDS, WATCHDOG_SECONDS, WATCHDOG_TRIES, type Env, type JobSpec, type Pool, type WatchdogMessage } from './env';
+import { DEFAULT_JOBS, JOBS_KEY, LABEL, pools, PROBE_SECONDS, WATCHDOG_RETRY_SECONDS, WATCHDOG_SECONDS, WATCHDOG_TRIES, type Env, type JobSpec, type Pool, type WatchdogMessage } from './env';
 import { addLabel, closeCheck, createCheck, dispatch, installToken, updateSummary } from './github';
 import { jobSpecs } from './jobs';
 import { logFeed, logList } from './logfeed';
@@ -64,6 +64,29 @@ export default {
 
       // Superseded by a newer commit: the check is already closed as cancelled.
       if (await env.KV.get(`cancel:${sha}:${job}`)) {
+        message.ack();
+        continue;
+      }
+
+      // Nothing took the job in a minute: move it to a pool that has not been tried yet. A run that
+      // did start is left alone, the queue is not the problem then.
+      if (body.kind === 'probe') {
+        if (await env.KV.get(`started:${sha}:${job}`)) {
+          message.ack();
+          continue;
+        }
+
+        const tried = body.tried ?? [];
+        const previous = body.pool;
+        const next = (await pickPool(env)).find((pool) => !tried.includes(pool.id));
+        if (next) {
+          try {
+            await redispatch(env, body, next, tried);
+            if (previous) await safe(() => bumpFlight(env, previous, -1));
+          } catch {
+            /* the timeout message still owns the failure */
+          }
+        }
         message.ack();
         continue;
       }
@@ -314,10 +337,32 @@ async function startJob(env: Env, installationId: number | undefined, spec: JobS
       await safe(() => bumpFlight(env, pool.id, 1));
       await safe(() => env.KV.put(`poolof:${run.sha}:${job}`, pool.id, { expirationTtl: 7 * 86_400 }));
       await safe(() => notePool(pool.id));
-      await env.WATCHDOG.send(
-        { job, name: spec.name, repo: spec.repo, key, pr: run.pr, sha: run.sha, tries: 0 },
-        { delaySeconds: spec.timeout ?? WATCHDOG_SECONDS },
-      );
+
+      // The message carries everything a later attempt needs, so a probe can redispatch without
+      // the check or the spec still being at hand.
+      const watchdog: WatchdogMessage = {
+        job,
+        name: spec.name,
+        repo: spec.repo,
+        key,
+        pr: run.pr,
+        sha: run.sha,
+        tries: 0,
+        base: run.base,
+        baseSha: run.baseSha,
+        headRef: run.headRef,
+        installationId: run.installationId,
+        script: spec.script,
+        args: spec.args,
+        timeout: spec.timeout,
+        pool: pool.id,
+        tried: [pool.id],
+      };
+
+      // Nothing picked it up within a minute → move it on. Both attempts share a concurrency group,
+      // so the new run cancels the old one instead of running beside it.
+      await env.WATCHDOG.send({ ...watchdog, kind: 'probe' }, { delaySeconds: PROBE_SECONDS });
+      await env.WATCHDOG.send(watchdog, { delaySeconds: spec.timeout ?? WATCHDOG_SECONDS });
       return;
     } catch (error) {
       lastError = error;
@@ -331,6 +376,54 @@ async function startJob(env: Env, installationId: number | undefined, spec: JobS
   }, key);
   await env.KV.put(`result:${run.sha}:${job}`, 'dispatch-failed', { expirationTtl: 7 * 86_400 });
 
+}
+
+/**
+ * Sends an already-open job to another pool. Same key and check, so the log page and the panel keep
+ * pointing at one run; only the pool that takes it changes.
+ */
+async function redispatch(env: Env, body: WatchdogMessage, pool: Pool, tried: string[]): Promise<void> {
+  const ts = String(Date.now());
+  const token = await installToken(env, pool.repo, { contents: 'write' }, body.installationId);
+
+  await dispatch(env, pool.repo, token, {
+    key: body.key,
+    sig: await dispatchSignature(body.repo, body.sha, body.job, ts, env.RELAY_SECRET),
+    ctx: {
+      job: body.job,
+      repo: body.repo,
+      script: body.script ?? body.job,
+      name: body.name ?? '',
+      args: body.args ?? '',
+      base: body.base ?? null,
+      baseSha: body.baseSha ?? null,
+      headRef: body.headRef ?? null,
+      pr: body.pr,
+      sha: body.sha,
+      ts,
+      runsOn: JSON.stringify(pool.runsOn),
+    },
+  });
+
+  await safe(() => bumpFlight(env, pool.id, 1));
+  await safe(() => env.KV.put(`poolof:${body.sha}:${body.job}`, pool.id, { expirationTtl: 7 * 86_400 }));
+  await safe(() => noteOnCheck(env, body, pool.id));
+
+  const next: WatchdogMessage = { ...body, pool: pool.id, tried: [...tried, pool.id] };
+  await env.WATCHDOG.send({ ...next, kind: 'probe' }, { delaySeconds: PROBE_SECONDS });
+  await env.WATCHDOG.send(next, { delaySeconds: body.timeout ?? WATCHDOG_SECONDS });
+}
+
+/**
+ * Puts the pool on the open check. Advisory: an install that cannot patch the summary still runs.
+ */
+async function noteOnCheck(env: Env, body: WatchdogMessage, poolId: string) {
+  const exp = Math.floor(Date.now() / 1000) + 3600;
+  const sig = await logSignature(`run/${body.sha}`, exp, env.RELAY_SECRET);
+  const token = await installToken(env, body.repo, { checks: 'write' }, body.installationId);
+  const summary = `\`${body.sha}\`${body.pr ? ` · #${body.pr}` : ''}\n\npool: ${poolId}\n\nlog: ${env.VIEWER_BASE}/log/${body.sha}/${body.job}?exp=${exp}&sig=${sig}`;
+
+  await updateSummary(env, token, body.repo, body.sha, checkName(body.job, body.name), summary);
 }
 
 async function ingest(request: Request, url: URL, env: Env): Promise<Response> {

@@ -16,6 +16,8 @@ export interface Env {
 }
 
 export interface WatchdogMessage {
+  /** Absent for the timeout itself; `probe` is the early "did a runner take it" check. */
+  kind?: 'probe';
   job: string;
   name?: string;
   repo: string;
@@ -23,7 +25,20 @@ export interface WatchdogMessage {
   pr: number | null;
   sha: string;
   tries: number;
+  base?: string | null;
+  baseSha?: string | null;
+  headRef?: string | null;
+  installationId?: number;
+  /** Pool that took the job, and every pool already tried for it. */
+  pool?: string;
+  tried?: string[];
+  script?: string;
+  args?: string;
+  timeout?: number;
 }
+
+/** How long a dispatched job may sit without a `started` marker before it is moved to another pool. */
+export const PROBE_SECONDS = 60;
 
 /**
  * One entry per dispatched run. The list lives in KV under `jobs` rather than in code: jobs are

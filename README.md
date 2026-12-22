@@ -36,6 +36,11 @@ the list: it is the floor when everything else is down.
 `runsOn` travels as JSON text in the dispatch, so the workflow reads it with `fromJSON`. A pool repo
 must therefore carry the same `build.yml`; drift between pool repos is drift in what a check means.
 
+A dispatch that nobody picks up is not waited on: after a minute a probe checks for the `started`
+marker and moves the job to the next untried pool. Both attempts share the job's concurrency group,
+so the new run cancels the waiting old one rather than queueing beside it. A job that did start is
+left alone — then the queue is not the problem.
+
 A push to a pull request supersedes the commit before it: the workflow's `concurrency` group keeps
 one run per stage and PR, and the relay closes the previous commit's checks as `cancelled` in the
 same breath. A cancelled check is a normal outcome, not a failure, and the watchdog ignores it. Only
