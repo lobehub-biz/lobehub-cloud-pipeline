@@ -470,6 +470,7 @@ async function startJob(env: Env, installationId: number | undefined, spec: JobS
       await env.WATCHDOG.send(watchdog, { delaySeconds: spec.timeout ?? WATCHDOG_SECONDS });
       return;
     } catch (error) {
+      console.log(`${job}/${pool.id} failed: ${error instanceof Error ? error.message : error}`);
       lastError = error;
     }
   }
