@@ -44,8 +44,6 @@ bucket_name = "lobehub-cloud-build-logs"
 [vars]
 PRIVATE_REPO = "lobehub-biz/lobehub-cloud"
 MIRROR_REPO = "lobehub-biz/lobehub-cloud-pipeline"
-POOLS = '[{"id":"nobody","repo":"lobehub-biz/lobehub-cloud-pipeline","weight":20,"runsOn":["nope-xyz"]},{"id":"hosted","repo":"lobehub-biz/lobehub-cloud-pipeline","weight":10,"runsOn":["ubuntu-latest"]}]'
-POOLS = '[{"id":"nobody","repo":"lobehub-biz/lobehub-cloud-pipeline","weight":20,"runsOn":["nope-xyz"]},{"id":"hosted","repo":"lobehub-biz/lobehub-cloud-pipeline","weight":10,"runsOn":["ubuntu-latest"]}]'
 APP_ID = "6272216"
 DAILY_CAP = "400"
 VIEWER_BASE = "https://ci-replay.lobe.li"
