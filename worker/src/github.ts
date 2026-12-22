@@ -93,6 +93,32 @@ export async function createCheck(env: Env, token: string, repo: string, sha: st
 }
 
 /**
+ * Opening the checks one push needs. They are created together, and GitHub starts refusing a burst
+ * of them, so a failure here is retried instead of silently dropping a stage.
+ */
+export async function createCheckRetrying(
+  env: Env,
+  token: string,
+  repo: string,
+  sha: string,
+  name: string,
+  input: CheckInput,
+): Promise<number> {
+  let lastError: unknown;
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      return await createCheck(env, token, repo, sha, name, input);
+    } catch (error) {
+      lastError = error;
+      await new Promise((resolve) => setTimeout(resolve, 300 * (attempt + 1)));
+    }
+  }
+
+  throw lastError;
+}
+
+/**
  * Closes a check by name, whether or not the relay pre-created it. Used by the watchdog, which
  * cannot know the id it needs: the workflow normally closes the same check itself.
  */

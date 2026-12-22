@@ -1,6 +1,6 @@
 import { dispatchSignature, hmac, logSignature, timingSafeEqual, verifyGithub } from './crypto';
 import { DEFAULT_JOBS, JOBS_KEY, LABEL, pools, ENSURE_SECONDS, PROBE_SECONDS, WATCHDOG_RETRY_SECONDS, WATCHDOG_SECONDS, WATCHDOG_TRIES, type Env, type JobSpec, type Pool, type WatchdogMessage } from './env';
-import { addLabel, closeCheck, createCheck, dispatch, installToken, pullFor, updateSummary } from './github';
+import { addLabel, closeCheck, createCheckRetrying as createCheck, dispatch, installToken, pullFor, updateSummary } from './github';
 import { startsRun } from './events';
 import { jobSpecs } from './jobs';
 import { logFeed, logList } from './logfeed';
