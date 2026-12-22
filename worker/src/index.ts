@@ -69,6 +69,19 @@ export default {
         continue;
       }
 
+      if (body.kind === 'start' && body.spec) {
+        await startJob(env, body.installationId, body.spec, {
+          sha,
+          pr: body.pr,
+          base: body.base ?? null,
+          baseSha: body.baseSha ?? null,
+          headRef: body.headRef ?? null,
+          installationId: body.installationId,
+        });
+        message.ack();
+        continue;
+      }
+
       // The checks themselves: a push whose event was dropped leaves a red commit with no run behind
       // it, which no timeout can reach because nothing opened a check.
       if (body.kind === 'ensure') {
@@ -230,7 +243,24 @@ async function webhook(request: Request, env: Env): Promise<Response> {
   const specs = await jobSpecs(env);
 
   await Promise.all(
-    specs.map((spec) => startJob(env, body.installation?.id, spec, { sha, pr: number, base, baseSha: pr.base?.sha ?? null, headRef: pr.head?.ref ?? null, installationId: body.installation?.id })),
+    // One message per job, the dispatch happening in the consumer: eight jobs inside this one request
+    // run through the subrequest budget, and the tail of them silently loses its checks.
+    specs.map((spec) =>
+      env.WATCHDOG.send({
+        job: spec.id,
+        kind: 'start',
+        spec,
+        repo: spec.repo,
+        key: '',
+        pr: number,
+        sha,
+        tries: 0,
+        base,
+        baseSha: pr.base?.sha ?? null,
+        headRef: pr.head?.ref ?? null,
+        installationId: body.installation?.id,
+      }),
+    ),
   );
 
   // An empty push can land without a usable `pull_request` event at all, and then no check exists to

@@ -19,11 +19,13 @@ export interface Env {
 }
 
 export interface WatchdogMessage {
+  spec?: import('./env').JobSpec;
   /**
-   * Absent for the timeout itself. `probe` asks whether a runner took the job; `ensure` asks whether
-   * the checks were opened at all, for events that never reached the dispatch.
+   * Absent for the timeout itself. `start` dispatches one job outside the webhook request — a push
+   * needs eight of them and one request runs out of subrequests. `probe` asks whether a runner took
+   * the job; `ensure` asks whether the checks were opened at all.
    */
-  kind?: 'probe' | 'ensure';
+  kind?: 'start' | 'probe' | 'ensure';
   job: string;
   name?: string;
   repo: string;
