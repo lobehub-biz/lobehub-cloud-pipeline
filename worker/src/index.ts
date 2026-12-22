@@ -117,7 +117,7 @@ export default {
         if (next) {
           try {
             await redispatch(env, body, next, tried);
-            if (previous) await safe(() => bumpFlight(env, previous, -1));
+            if (previous) await safe(() => unmarkLive(env, previous, sha, job));
           } catch {
             /* the timeout message still owns the failure */
           }
@@ -138,7 +138,7 @@ export default {
         if (next) {
           try {
             await redispatch(env, body, next, attempt);
-            if (from) await safe(() => bumpFlight(env, from, -1));
+            if (from) await safe(() => unmarkLive(env, from, sha, job));
             message.ack();
             continue;
           } catch {
@@ -264,7 +264,7 @@ async function cancelStale(env: Env, installationId: number | undefined, specs: 
 
     const pool = await env.KV.get(`poolof:${sha}:${job}`);
     if (pool) {
-      await bumpFlight(env, pool, -1);
+      await unmarkLive(env, pool, sha, job);
       await recordOutcome(env, pool, 'cancelled');
     }
 
@@ -282,14 +282,26 @@ async function safe(run: () => Promise<unknown>) {
   }
 }
 
-/** How many jobs are running on a pool right now. Approximate on purpose: KV has no atomic add. */
+/**
+ * Jobs running on a pool, counted as the keys under it rather than a counter: a counter never
+ * recovers from a missed decrement, and every path that ends a run has to remember a number. A key
+ * carries its own deadline instead, so a leak heals within the TTL.
+ */
 async function inFlight(env: Env, pool: string): Promise<number> {
-  return Number((await env.KV.get(`flight:${pool}`)) ?? 0);
+  const listed = await env.KV.list({ prefix: `live:${pool}:` });
+  return listed.keys.length;
 }
 
-async function bumpFlight(env: Env, pool: string, delta: number) {
-  const next = Math.max(0, (await inFlight(env, pool)) + delta);
-  await env.KV.put(`flight:${pool}`, String(next), { expirationTtl: 86_400 });
+function liveKey(sha: string, job: string) {
+  return `${sha}:${job}`;
+}
+
+async function markLive(env: Env, pool: string, sha: string, job: string) {
+  await env.KV.put(`live:${pool}:${liveKey(sha, job)}`, '1', { expirationTtl: 900 });
+}
+
+async function unmarkLive(env: Env, pool: string, sha: string, job: string) {
+  await env.KV.delete(`live:${pool}:${liveKey(sha, job)}`);
 }
 
 /** Consecutive failures, halved back on every success so a recovered pool returns. */
@@ -397,7 +409,7 @@ async function startJob(env: Env, installationId: number | undefined, spec: JobS
       await dispatch(env, pool.repo, token, { ...payload, ctx: { ...payload.ctx, runsOn: JSON.stringify(pool.runsOn) } });
 
       // Bookkeeping after the dispatch: a rate-limited KV write must not resend a running job.
-      await safe(() => bumpFlight(env, pool.id, 1));
+      await safe(() => markLive(env, pool.id, run.sha, job));
       await safe(() => env.KV.put(`poolof:${run.sha}:${job}`, pool.id, { expirationTtl: 7 * 86_400 }));
       await safe(() => notePool(pool.id));
 
@@ -468,7 +480,7 @@ async function redispatch(env: Env, body: WatchdogMessage, pool: Pool, tried: st
     },
   });
 
-  await safe(() => bumpFlight(env, pool.id, 1));
+  await safe(() => markLive(env, pool.id, body.sha, body.job));
   await safe(() => env.KV.put(`poolof:${body.sha}:${body.job}`, pool.id, { expirationTtl: 7 * 86_400 }));
   await safe(() => noteOnCheck(env, body, pool.id));
 
@@ -569,7 +581,7 @@ async function done(request: Request, url: URL, env: Env): Promise<Response> {
 
     const pool = await env.KV.get(`poolof:${sha}:${job}`);
     if (pool) {
-      await bumpFlight(env, pool, -1);
+      await unmarkLive(env, pool, sha, job);
       await recordOutcome(env, pool, result);
     }
   }
