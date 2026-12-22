@@ -41,7 +41,7 @@ export default {
     if (url.pathname.startsWith('/watch/')) return watch(url, env, request);
     if (url.pathname.startsWith('/v/')) return view(url, env);
     if (url.pathname.startsWith('/r/')) return run(url, env);
-    if (url.pathname.startsWith('/rerun/') && request.method === 'POST') return rerun(url, env);
+    if (url.pathname.startsWith('/rerun/') && request.method === 'POST') return rerun(url, request, env);
     if (url.pathname === '/prune' && request.method === 'POST') return pruned(url, env);
     if (url.pathname.startsWith('/log/')) return logRoute(url, env);
     if (url.pathname.startsWith('/a/')) return archive(url, env);
@@ -596,13 +596,70 @@ async function run(url: URL, env: Env): Promise<Response> {
  * Reruns a commit's jobs: `mode=failed` only the ones that concluded failure, otherwise all.
  * Old archives stay; the run page shows the newest attempt per job.
  */
-async function rerun(url: URL, env: Env): Promise<Response> {
+const B64URL = /[-_]/g;
+
+function b64urlBytes(value: string): Uint8Array {
+  const padded = value.replace(B64URL, (c) => (c === '-' ? '+' : '/'));
+  return Uint8Array.from(atob(padded + '='.repeat((4 - (padded.length % 4)) % 4)), (c) => c.charCodeAt(0));
+}
+
+/** Access public keys, cached: they rotate rarely and a fetch per request would be wasteful. */
+async function accessKeys(env: Env): Promise<JsonWebKey[]> {
+  const cached = await env.KV.get('access:keys');
+  if (cached) return JSON.parse(cached) as JsonWebKey[];
+
+  const response = await fetch(`https://${env.ACCESS_TEAM_DOMAIN}/cdn-cgi/access/certs`);
+  if (!response.ok) return [];
+
+  const { keys } = (await response.json()) as { keys: JsonWebKey[] };
+  await env.KV.put('access:keys', JSON.stringify(keys), { expirationTtl: 3600 });
+  return keys;
+}
+
+/**
+ * True when the request carries an Access JWT this app issued. Only ever a second way in: the
+ * signature path stays, so a script without a browser session still works.
+ */
+async function verifyAccess(request: Request, env: Env): Promise<boolean> {
+  const jwt = request.headers.get('cf-access-jwt-assertion');
+  if (!jwt || !env.ACCESS_AUD) return false;
+
+  const [head, body, signature] = jwt.split('.');
+  if (!head || !body || !signature) return false;
+
+  try {
+    const claims = JSON.parse(new TextDecoder().decode(b64urlBytes(body))) as { aud?: string[] | string; exp?: number };
+    const audience = Array.isArray(claims.aud) ? claims.aud : [claims.aud ?? ''];
+    if (!audience.includes(env.ACCESS_AUD)) return false;
+    if (claims.exp && Date.now() / 1000 > claims.exp) return false;
+
+    const header = JSON.parse(new TextDecoder().decode(b64urlBytes(head))) as { kid?: string };
+    const jwk = (await accessKeys(env)).find((key) => (key as { kid?: string }).kid === header.kid);
+    if (!jwk) return false;
+
+    const key = await crypto.subtle.importKey('jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
+    return await crypto.subtle.verify(
+      'RSASSA-PKCS1-v1_5',
+      key,
+      b64urlBytes(signature),
+      new TextEncoder().encode(`${head}.${body}`),
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function rerun(url: URL, request: Request, env: Env): Promise<Response> {
   const sha = url.pathname.slice('/rerun/'.length);
   const exp = Number(url.searchParams.get('exp') ?? 0);
   const sig = url.searchParams.get('sig') ?? '';
-  const ok = sha && (!exp || Date.now() / 1000 <= exp) &&
+
+  // Either a link signature, or whoever Access let through. The signature expires with the link; a
+  // signed-in teammate does not, so an old timeout stays re-runnable tomorrow.
+  const viaSignature = Boolean(sha) && (!exp || Date.now() / 1000 <= exp) &&
     timingSafeEqual(await logSignature(`run/${sha}`, exp, env.RELAY_SECRET), sig);
-  if (!ok) return text('bad signature or expired', 403);
+  if (!sha) return text('no sha', 400);
+  if (!viaSignature && !(await verifyAccess(request, env))) return text('bad signature or not signed in', 403);
 
   const failed = url.searchParams.get('mode') === 'failed';
   const installation = Number((await env.KV.get('installation')) ?? 0);

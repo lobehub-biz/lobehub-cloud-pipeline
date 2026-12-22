@@ -39,6 +39,12 @@ the list: it is the floor when everything else is down.
 `runsOn` travels as JSON text in the dispatch, so the workflow reads it with `fromJSON`. A pool repo
 must therefore carry the same `build.yml`; drift between pool repos is drift in what a check means.
 
+### Retrying
+
+The run page (`/r/<sha>`) has "retry failed" and "retry all". Two ways in: the link signature, or the
+Cloudflare Access session in front of the worker. The signature outlives the log link by a week so an
+overnight timeout is still re-runnable; a signed-in teammate needs no signature at all.
+
 A dispatch that nobody picks up is not waited on: after a minute a probe checks for the `started`
 marker and moves the job to the next untried pool. Both attempts share the job's concurrency group,
 so the new run cancels the waiting old one rather than queueing beside it. A job that did start is

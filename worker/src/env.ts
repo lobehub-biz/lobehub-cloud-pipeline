@@ -2,6 +2,9 @@ export interface Env {
   APP_ID: string;
   APP_PRIVATE_KEY: string;
   DAILY_CAP: string;
+  /** Cloudflare Access app in front of the worker; lets a signed-in person retry without a link signature. */
+  ACCESS_TEAM_DOMAIN: string;
+  ACCESS_AUD: string;
   GH_WEBHOOK_SECRET: string;
   KV: KVNamespace;
   LOGS: R2Bucket;

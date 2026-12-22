@@ -46,6 +46,9 @@ PRIVATE_REPO = "lobehub-biz/lobehub-cloud"
 MIRROR_REPO = "lobehub-biz/lobehub-cloud-pipeline"
 APP_ID = "6272216"
 DAILY_CAP = "400"
+# The Access app in front of this worker; a signed-in teammate may retry without a link signature.
+ACCESS_TEAM_DOMAIN = "noisy-mouse-750b.cloudflareaccess.com"
+ACCESS_AUD = "84e4164300ccfbfa6a006757717dda65fb21bb20a6641cdcf806067d260cf3bd"
 VIEWER_BASE = "https://ci-replay.lobe.li"
 
 # Secrets, set with `wrangler secret put`:
