@@ -96,6 +96,32 @@ export async function createCheck(env: Env, token: string, repo: string, sha: st
  * Closes a check by name, whether or not the relay pre-created it. Used by the watchdog, which
  * cannot know the id it needs: the workflow normally closes the same check itself.
  */
+/** Rewrites the summary of an open check. Used to record the pool once one accepts the job. */
+export async function updateSummary(
+  env: Env,
+  token: string,
+  repo: string,
+  sha: string,
+  name: string,
+  summary: string,
+) {
+  const headers = { ...HEADERS, authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+  const found = await fetch(
+    `${API}/repos/${repo}/commits/${sha}/check-runs?check_name=${encodeURIComponent(name)}&per_page=100`,
+    { headers },
+  );
+  // The list is already filtered by name and sha; the details url carries no log key to match on.
+  const runs = ((await found.json()) as { check_runs?: { id: number }[] }).check_runs ?? [];
+  const id = runs[0]?.id;
+  if (!id) return;
+
+  await fetch(`${API}/repos/${repo}/check-runs/${id}`, {
+    method: 'PATCH',
+    headers,
+    body: JSON.stringify({ output: { title: 'running', summary } }),
+  });
+}
+
 export async function closeCheck(
   env: Env,
   token: string,

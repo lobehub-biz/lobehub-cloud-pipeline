@@ -1,6 +1,6 @@
 import { dispatchSignature, hmac, logSignature, timingSafeEqual, verifyGithub } from './crypto';
 import { DEFAULT_JOBS, JOBS_KEY, LABEL, pools, WATCHDOG_RETRY_SECONDS, WATCHDOG_SECONDS, WATCHDOG_TRIES, type Env, type JobSpec, type Pool, type WatchdogMessage } from './env';
-import { addLabel, closeCheck, createCheck, dispatch, installToken } from './github';
+import { addLabel, closeCheck, createCheck, dispatch, installToken, updateSummary } from './github';
 import { jobSpecs } from './jobs';
 import { logFeed, logList } from './logfeed';
 import { prune } from './prune';
@@ -199,6 +199,15 @@ async function cancelStale(env: Env, installationId: number | undefined, specs: 
   }
 }
 
+/** Runs a side effect whose failure must not change the outcome. */
+async function safe(run: () => Promise<unknown>) {
+  try {
+    await run();
+  } catch {
+    /* the job is already dispatched or already closed */
+  }
+}
+
 /** How many jobs are running on a pool right now. Approximate on purpose: KV has no atomic add. */
 async function inFlight(env: Env, pool: string): Promise<number> {
   return Number((await env.KV.get(`flight:${pool}`)) ?? 0);
@@ -263,7 +272,7 @@ async function startJob(env: Env, installationId: number | undefined, spec: JobS
   await createCheck(env, checks, spec.repo, run.sha, checkName(job, spec.name), {
     detailsUrl,
     status: 'in_progress',
-    summary: `\`${run.sha}\`${run.pr ? ` · #${run.pr}` : ''}\n\npool: ${candidates[0].id}\n\nlog: ${env.VIEWER_BASE}/log/${run.sha}/${job}?exp=${exp}&sig=${await logSignature(`run/${run.sha}`, exp, env.RELAY_SECRET)}`,
+    summary: `\`${run.sha}\`${run.pr ? ` · #${run.pr}` : ''}\n\nlog: ${env.VIEWER_BASE}/log/${run.sha}/${job}?exp=${exp}&sig=${await logSignature(`run/${run.sha}`, exp, env.RELAY_SECRET)}`,
     title: 'running',
   });
   await env.KV.put(`runkey:${run.sha}:${job}`, key, { expirationTtl: 7 * 86_400 });
@@ -273,7 +282,6 @@ async function startJob(env: Env, installationId: number | undefined, spec: JobS
   const payload = {
     key,
     sig: await dispatchSignature(spec.repo, run.sha, job, ts, env.RELAY_SECRET),
-    runsOn: candidates[0].runsOn,
     ctx: {
       job,
       repo: spec.repo,
@@ -289,14 +297,23 @@ async function startJob(env: Env, installationId: number | undefined, spec: JobS
     },
   };
 
+  // The check opens before a pool is known; the summary records one as soon as a pool takes it.
+  const notePool = async (poolId: string) => {
+    const summary = `\`${run.sha}\`${run.pr ? ` · #${run.pr}` : ''}\n\npool: ${poolId}\n\nlog: ${env.VIEWER_BASE}/log/${run.sha}/${job}?exp=${exp}&sig=${await logSignature(`run/${run.sha}`, exp, env.RELAY_SECRET)}`;
+    await updateSummary(env, checks, spec.repo, run.sha, checkName(job, spec.name), summary);
+  };
+
   // Two attempts across pools: the second pool is the fallback for a dead first one.
   let lastError: unknown;
   for (const pool of candidates.slice(0, 2)) {
     try {
       const token = await installToken(env, pool.repo, { contents: 'write' }, run.installationId);
-      await dispatch(env, pool.repo, token, { ...payload, runsOn: pool.runsOn });
-      await bumpFlight(env, pool.id, 1);
-      await env.KV.put(`poolof:${run.sha}:${job}`, pool.id, { expirationTtl: 7 * 86_400 });
+      await dispatch(env, pool.repo, token, { ...payload, ctx: { ...payload.ctx, runsOn: JSON.stringify(pool.runsOn) } });
+
+      // Bookkeeping after the dispatch: a rate-limited KV write must not resend a running job.
+      await safe(() => bumpFlight(env, pool.id, 1));
+      await safe(() => env.KV.put(`poolof:${run.sha}:${job}`, pool.id, { expirationTtl: 7 * 86_400 }));
+      await safe(() => notePool(pool.id));
       await env.WATCHDOG.send(
         { job, name: spec.name, repo: spec.repo, key, pr: run.pr, sha: run.sha, tries: 0 },
         { delaySeconds: spec.timeout ?? WATCHDOG_SECONDS },

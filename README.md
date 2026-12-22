@@ -18,6 +18,24 @@ product source.
 The workflow file is read from this repository's default branch. Draft pull requests are not built;
 marking one ready builds it, and so does every push after that.
 
+### Pools
+
+Where a job runs is chosen per dispatch, from the `POOLS` variable; `DEFAULT_POOLS` in
+`worker/src/env.ts` is the single-hosted-pool fallback. Each pool is a repo that carries the
+workflow plus the `runs-on` labels it accepts:
+
+```toml
+POOLS = '[{"id":"self","repo":"lobehub-biz/lobehub-cloud-pipeline","weight":10,"runsOn":["build"]},{"id":"hosted","repo":"lobehub-biz/lobehub-cloud-pipeline","weight":8,"runsOn":["ubuntu-latest"]}]'
+```
+
+The pick is `weight - consecutiveFailures * 40 - inFlight * 20`, so an idle, healthy pool wins and a
+broken one is skipped before its weight matters. The first two ranked pools are tried in order, and
+the one that took the job is written into the check summary (`pool: <id>`). Keep the hosted pool in
+the list: it is the floor when everything else is down.
+
+`runsOn` travels as JSON text in the dispatch, so the workflow reads it with `fromJSON`. A pool repo
+must therefore carry the same `build.yml`; drift between pool repos is drift in what a check means.
+
 A push to a pull request supersedes the commit before it: the workflow's `concurrency` group keeps
 one run per stage and PR, and the relay closes the previous commit's checks as `cancelled` in the
 same breath. A cancelled check is a normal outcome, not a failure, and the watchdog ignores it. Only
