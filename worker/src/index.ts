@@ -1,6 +1,7 @@
 import { dispatchSignature, hmac, logSignature, timingSafeEqual, verifyGithub } from './crypto';
 import { DEFAULT_JOBS, JOBS_KEY, LABEL, pools, ENSURE_SECONDS, PROBE_SECONDS, WATCHDOG_RETRY_SECONDS, WATCHDOG_SECONDS, WATCHDOG_TRIES, type Env, type JobSpec, type Pool, type WatchdogMessage } from './env';
 import { addLabel, closeCheck, createCheck, dispatch, installToken, updateSummary } from './github';
+import { startsRun } from './events';
 import { jobSpecs } from './jobs';
 import { logFeed, logList } from './logfeed';
 import { prune } from './prune';
@@ -186,38 +187,22 @@ async function webhook(request: Request, env: Env): Promise<Response> {
   }
 
   const event = request.headers.get('x-github-event');
-  if (event !== 'pull_request' && event !== 'push') return empty();
-
   const body = JSON.parse(raw) as Record<string, any>;
-  if (body.repository?.full_name !== env.PRIVATE_REPO) return empty();
+  if (!startsRun(event, body, env.PRIVATE_REPO)) return empty();
 
   const pr = body.pull_request;
-  if (pr) {
-    if (!['opened', 'synchronize', 'reopened', 'ready_for_review', 'labeled', 'unlabeled'].includes(body.action)) {
-      return empty();
-    }
-    if (pr.base?.ref !== 'main') return empty();
 
-    // The label is a "run it now" switch, not an approval: nothing here is untrusted on a
-    // private repository. Drafts are the only thing held back, until they are marked ready.
-    const forced = body.action === 'labeled' && body.label?.name === LABEL;
-    if (body.action === 'unlabeled') return empty();
-    if (pr.draft && !forced) return empty();
-
-    // Best effort: the label is also the marker a later event reads. A missing permission only
-    // costs that marker, never the run.
-    if (!(pr.labels ?? []).some((label: { name: string }) => label.name === LABEL)) {
-      try {
-        await addLabel(env, await installToken(env, env.PRIVATE_REPO, { issues: 'write' }, body.installation?.id), pr.number, LABEL);
-      } catch {
-        /* advisory only */
-      }
+  // Best effort: the label is also the marker a later event reads. A missing permission only
+  // costs that marker, never the run.
+  if (!(pr.labels ?? []).some((label: { name: string }) => label.name === LABEL)) {
+    try {
+      await addLabel(env, await installToken(env, env.PRIVATE_REPO, { issues: 'write' }, body.installation?.id), pr.number, LABEL);
+    } catch {
+      /* advisory only */
     }
-  } else if (body.ref !== 'refs/heads/main') {
-    return empty();
   }
 
-  const sha: string = pr?.head.sha ?? body.after;
+  const sha: string = pr.head.sha;
 
   // One counter per day, and one count per commit: GitHub redelivers the same event (opened, then
   // synchronize within seconds) and a redelivery must not spend the budget twice.
@@ -232,32 +217,28 @@ async function webhook(request: Request, env: Env): Promise<Response> {
 
   // A push to the same PR supersedes the previous commit. Its checks are closed here, so the
   // watchdog never has to call a cancelled job stuck.
-  if (pr) {
-    const previous = await env.KV.get(`head:${pr.number}`);
-    if (previous && previous !== pr.head.sha) {
-      const specs = await jobSpecs(env);
-      await cancelStale(env, body.installation?.id, specs, body.repository.full_name, previous);
-    }
-    await env.KV.put(`head:${pr.number}`, pr.head.sha, { expirationTtl: 7 * 86_400 });
+  const previous = await env.KV.get(`head:${pr.number}`);
+  if (previous && previous !== pr.head.sha) {
+    const specs = await jobSpecs(env);
+    await cancelStale(env, body.installation?.id, specs, body.repository.full_name, previous);
   }
+  await env.KV.put(`head:${pr.number}`, pr.head.sha, { expirationTtl: 7 * 86_400 });
 
-  const number: number | null = pr?.number ?? null;
-  const base: string | null = pr?.base?.ref ?? null;
+  const number: number = pr.number;
+  const base: string = pr.base.ref;
   if (body.installation?.id) await env.KV.put('installation', String(body.installation.id));
   const specs = await jobSpecs(env);
 
   await Promise.all(
-    specs.map((spec) => startJob(env, body.installation?.id, spec, { sha, pr: number, base, baseSha: pr?.base?.sha ?? null, headRef: pr?.head?.ref ?? null, installationId: body.installation?.id })),
+    specs.map((spec) => startJob(env, body.installation?.id, spec, { sha, pr: number, base, baseSha: pr.base?.sha ?? null, headRef: pr.head?.ref ?? null, installationId: body.installation?.id })),
   );
 
   // An empty push can land without a usable `pull_request` event at all, and then no check exists to
   // time out. Three minutes later, anything still missing is opened here.
-  if (pr) {
-    await env.WATCHDOG.send(
-      { kind: 'ensure', job: '', repo: body.repository.full_name, key: '', pr: number, sha, tries: 0, base, baseSha: pr.base?.sha ?? null, headRef: pr.head?.ref ?? null, installationId: body.installation?.id },
-      { delaySeconds: ENSURE_SECONDS },
-    );
-  }
+  await env.WATCHDOG.send(
+    { kind: 'ensure', job: '', repo: body.repository.full_name, key: '', pr: number, sha, tries: 0, base, baseSha: pr.base?.sha ?? null, headRef: pr.head?.ref ?? null, installationId: body.installation?.id },
+    { delaySeconds: ENSURE_SECONDS },
+  );
 
   return text('', 202);
 }
