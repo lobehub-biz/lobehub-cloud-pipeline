@@ -78,7 +78,10 @@ export default {
 
         const tried = body.tried ?? [];
         const previous = body.pool;
-        const next = (await pickPool(env)).find((pool) => !tried.includes(pool.id));
+        // With a single pool there is nothing to move to, so the pool itself is tried again: a
+        // dispatch can be dropped without the pool being at fault. Two attempts, then the timeout.
+        const ranked = await pickPool(env);
+        const next = tried.length < 2 ? (ranked.find((pool) => !tried.includes(pool.id)) ?? ranked[0]) : undefined;
         if (next) {
           try {
             await redispatch(env, body, next, tried);
