@@ -6,6 +6,8 @@ export interface Env {
   KV: KVNamespace;
   LOGS: R2Bucket;
   MIRROR_REPO: string;
+  /** JSON list of pools; falls back to the one repo above. */
+  POOLS?: string;
   PRIVATE_REPO: string;
   RELAY_SECRET: string;
   ROOMS: DurableObjectNamespace<import('./room').LogRoom>;
@@ -50,6 +52,28 @@ export const DEFAULT_JOBS: JobSpec[] = [
 ];
 
 export const LABEL = 'ci:build';
+/** A place a job can run. `repo` carries the workflow, `runsOn` the labels it needs. */
+export type Pool = { id: string; repo: string; weight: number; runsOn: string[] };
+
+/** One pool until a second one exists. Order does not matter; the score decides. */
+export const DEFAULT_POOLS: Pool[] = [
+  { id: 'hosted', repo: 'lobehub-biz/lobehub-cloud-pipeline', weight: 10, runsOn: ['ubuntu-latest'] },
+];
+
+/**
+ * Parsed pools. A malformed list falls back to the default rather than failing a webhook: a bad
+ * pool config must never stop builds.
+ */
+export function pools(env: Env): Pool[] {
+  if (!env.POOLS) return DEFAULT_POOLS;
+  try {
+    const parsed = JSON.parse(env.POOLS) as Pool[];
+    return parsed.length ? parsed : DEFAULT_POOLS;
+  } catch {
+    return DEFAULT_POOLS;
+  }
+}
+
 export const WATCHDOG_SECONDS = 10 * 60;
 /** Extra waits granted while the dispatch's run is still queued or running. */
 export const WATCHDOG_RETRY_SECONDS = 5 * 60;

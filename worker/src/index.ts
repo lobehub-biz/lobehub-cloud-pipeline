@@ -1,5 +1,5 @@
 import { dispatchSignature, hmac, logSignature, timingSafeEqual, verifyGithub } from './crypto';
-import { DEFAULT_JOBS, JOBS_KEY, LABEL, WATCHDOG_RETRY_SECONDS, WATCHDOG_SECONDS, WATCHDOG_TRIES, type Env, type JobSpec, type WatchdogMessage } from './env';
+import { DEFAULT_JOBS, JOBS_KEY, LABEL, pools, WATCHDOG_RETRY_SECONDS, WATCHDOG_SECONDS, WATCHDOG_TRIES, type Env, type JobSpec, type Pool, type WatchdogMessage } from './env';
 import { addLabel, closeCheck, createCheck, dispatch, installToken } from './github';
 import { jobSpecs } from './jobs';
 import { logFeed, logList } from './logfeed';
@@ -159,13 +159,11 @@ async function webhook(request: Request, env: Env): Promise<Response> {
   const sha: string = pr?.head.sha ?? body.after;
   const number: number | null = pr?.number ?? null;
   const base: string | null = pr?.base?.ref ?? null;
-  const token = await installToken(env, env.MIRROR_REPO, { contents: 'write' }, body.installation?.id);
-
   if (body.installation?.id) await env.KV.put('installation', String(body.installation.id));
   const specs = await jobSpecs(env);
 
   await Promise.all(
-    specs.map((spec) => startJob(env, body.installation?.id, token, spec, { sha, pr: number, base, baseSha: pr?.base?.sha ?? null, headRef: pr?.head?.ref ?? null })),
+    specs.map((spec) => startJob(env, body.installation?.id, spec, { sha, pr: number, base, baseSha: pr?.base?.sha ?? null, headRef: pr?.head?.ref ?? null, installationId: body.installation?.id })),
   );
 
   return text('', 202);
@@ -190,19 +188,70 @@ async function cancelStale(env: Env, installationId: number | undefined, specs: 
       summary: 'A newer commit arrived on this pull request.',
     }, key ?? undefined);
 
+    const pool = await env.KV.get(`poolof:${sha}:${job}`);
+    if (pool) {
+      await bumpFlight(env, pool, -1);
+      await recordOutcome(env, pool, 'cancelled');
+    }
+
     // Releases the ring and the subscriber count; nothing else will call `/done` now.
     if (key) await env.ROOMS.get(env.ROOMS.idFromName(key)).fetch(`https://room/${key}/done`, { method: 'POST' });
   }
 }
 
-type Run = { sha: string; pr: number | null; base: string | null; baseSha: string | null; headRef: string | null };
+/** How many jobs are running on a pool right now. Approximate on purpose: KV has no atomic add. */
+async function inFlight(env: Env, pool: string): Promise<number> {
+  return Number((await env.KV.get(`flight:${pool}`)) ?? 0);
+}
+
+async function bumpFlight(env: Env, pool: string, delta: number) {
+  const next = Math.max(0, (await inFlight(env, pool)) + delta);
+  await env.KV.put(`flight:${pool}`, String(next), { expirationTtl: 86_400 });
+}
+
+/** Consecutive failures, halved back on every success so a recovered pool returns. */
+async function health(env: Env, pool: string): Promise<{ ok: number; fails: number }> {
+  const [ok, fails] = await Promise.all([env.KV.get(`ok:${pool}`), env.KV.get(`fails:${pool}`)]);
+  return { ok: Number(ok ?? 0), fails: Number(fails ?? 0) };
+}
+
+async function recordOutcome(env: Env, pool: string, result: string) {
+  const { ok, fails } = await health(env, pool);
+
+  if (result === 'success') {
+    await env.KV.put(`ok:${pool}`, String(ok + 1), { expirationTtl: 86_400 });
+    await env.KV.put(`fails:${pool}`, String(Math.floor(fails / 2)), { expirationTtl: 86_400 });
+    return;
+  }
+
+  await env.KV.put(`fails:${pool}`, String(fails + 1), { expirationTtl: 86_400 });
+}
+
+/**
+ * Picks where a job runs. Idle beats busy, healthy beats failing, weight breaks the rest. The last
+ * ranked pool is returned even when everything looks sick, so a bad minute never stops a build.
+ */
+/** Ranked, best first. The callers try them in order, so a dead pool costs one attempt, not the job. */
+export async function pickPool(env: Env): Promise<Pool[]> {
+  const scored = await Promise.all(
+    pools(env).map(async (pool) => {
+      const [{ fails }, busy] = await Promise.all([health(env, pool.id), inFlight(env, pool.id)]);
+      return { pool, score: pool.weight - fails * 40 - busy * 20 };
+    }),
+  );
+
+  return scored.sort((a, b) => b.score - a.score).map((entry) => entry.pool);
+}
+
+type Run = { sha: string; pr: number | null; base: string | null; baseSha: string | null; headRef: string | null; installationId: number | undefined };
 
 /**
  * Opens the check, records the panel key and dispatches one job. Shared by a new run and a rerun,
  * so a retried stage gets the same check name, key shape and watchdog as the first attempt.
  */
-async function startJob(env: Env, installationId: number | undefined, token: string, spec: JobSpec, run: Run): Promise<void> {
+async function startJob(env: Env, installationId: number | undefined, spec: JobSpec, run: Run): Promise<void> {
   const job = spec.id;
+  const candidates = await pickPool(env);
   const checks = await installToken(env, spec.repo, { checks: 'write' }, installationId);
   const ts = String(Date.now());
   const key = `logs/${job}/${run.sha}-${ts}-${crypto.randomUUID()}`;
@@ -214,7 +263,7 @@ async function startJob(env: Env, installationId: number | undefined, token: str
   await createCheck(env, checks, spec.repo, run.sha, checkName(job, spec.name), {
     detailsUrl,
     status: 'in_progress',
-    summary: `\`${run.sha}\`${run.pr ? ` · #${run.pr}` : ''}\n\nlog: ${env.VIEWER_BASE}/log/${run.sha}/${job}?exp=${exp}&sig=${await logSignature(`run/${run.sha}`, exp, env.RELAY_SECRET)}`,
+    summary: `\`${run.sha}\`${run.pr ? ` · #${run.pr}` : ''}\n\npool: ${candidates[0].id}\n\nlog: ${env.VIEWER_BASE}/log/${run.sha}/${job}?exp=${exp}&sig=${await logSignature(`run/${run.sha}`, exp, env.RELAY_SECRET)}`,
     title: 'running',
   });
   await env.KV.put(`runkey:${run.sha}:${job}`, key, { expirationTtl: 7 * 86_400 });
@@ -224,6 +273,7 @@ async function startJob(env: Env, installationId: number | undefined, token: str
   const payload = {
     key,
     sig: await dispatchSignature(spec.repo, run.sha, job, ts, env.RELAY_SECRET),
+    runsOn: candidates[0].runsOn,
     ctx: {
       job,
       repo: spec.repo,
@@ -239,22 +289,31 @@ async function startJob(env: Env, installationId: number | undefined, token: str
     },
   };
 
-  try {
-    await dispatch(env, token, payload);
-  } catch (error) {
-    await closeCheck(env, checks, spec.repo, run.sha, checkName(job, spec.name), {
-      conclusion: 'failure',
-      title: `${job} could not be dispatched`,
-      summary: `${error instanceof Error ? error.message : error}\n\nNothing ran, so this is the relay or the API, not the change.`,
-    }, key);
-    await env.KV.put(`result:${run.sha}:${job}`, 'dispatch-failed', { expirationTtl: 7 * 86_400 });
-    return;
+  // Two attempts across pools: the second pool is the fallback for a dead first one.
+  let lastError: unknown;
+  for (const pool of candidates.slice(0, 2)) {
+    try {
+      const token = await installToken(env, pool.repo, { contents: 'write' }, run.installationId);
+      await dispatch(env, pool.repo, token, { ...payload, runsOn: pool.runsOn });
+      await bumpFlight(env, pool.id, 1);
+      await env.KV.put(`poolof:${run.sha}:${job}`, pool.id, { expirationTtl: 7 * 86_400 });
+      await env.WATCHDOG.send(
+        { job, name: spec.name, repo: spec.repo, key, pr: run.pr, sha: run.sha, tries: 0 },
+        { delaySeconds: spec.timeout ?? WATCHDOG_SECONDS },
+      );
+      return;
+    } catch (error) {
+      lastError = error;
+    }
   }
 
-  await env.WATCHDOG.send(
-    { job, name: spec.name, repo: spec.repo, key, pr: run.pr, sha: run.sha, tries: 0 },
-    { delaySeconds: spec.timeout ?? WATCHDOG_SECONDS },
-  );
+  await closeCheck(env, checks, spec.repo, run.sha, checkName(job, spec.name), {
+    conclusion: 'failure',
+    title: `${job} could not be dispatched`,
+    summary: `${lastError instanceof Error ? lastError.message : lastError}\n\nTried ${candidates.slice(0, 2).map((pool) => pool.id).join(', ')}. Nothing ran, so this is the relay, not the change.`,
+  }, key);
+  await env.KV.put(`result:${run.sha}:${job}`, 'dispatch-failed', { expirationTtl: 7 * 86_400 });
+
 }
 
 async function ingest(request: Request, url: URL, env: Env): Promise<Response> {
@@ -332,7 +391,14 @@ async function done(request: Request, url: URL, env: Env): Promise<Response> {
   const { job, sha } = marker(key);
   if (job && sha) {
     await env.KV.put(`done:${sha}:${job}`, '1', { expirationTtl: 86_400 });
-    await env.KV.put(`result:${sha}:${job}`, url.searchParams.get('result') ?? 'unknown', { expirationTtl: 7 * 86_400 });
+    const result = url.searchParams.get('result') ?? 'unknown';
+    await env.KV.put(`result:${sha}:${job}`, result, { expirationTtl: 7 * 86_400 });
+
+    const pool = await env.KV.get(`poolof:${sha}:${job}`);
+    if (pool) {
+      await bumpFlight(env, pool, -1);
+      await recordOutcome(env, pool, result);
+    }
   }
 
   return env.ROOMS.get(env.ROOMS.idFromName(key)).fetch(new Request(`https://room/${key}/done`, { method: 'POST' }));
@@ -385,9 +451,8 @@ async function rerun(url: URL, env: Env): Promise<Response> {
   }
   if (!targets.length) return json({ started: 0 });
 
-  const token = await installToken(env, env.MIRROR_REPO, { contents: 'write' }, installation);
   await Promise.all(
-    targets.map((spec) => startJob(env, installation, token, spec, { sha, pr: null, base: null, baseSha: null, headRef: null })),
+    targets.map((spec) => startJob(env, installation, spec, { sha, pr: null, base: null, baseSha: null, headRef: null, installationId: installation })),
   );
 
   return json({ started: targets.length });

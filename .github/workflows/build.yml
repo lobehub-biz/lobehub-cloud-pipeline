@@ -21,7 +21,8 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # Chosen by the relay: hosted, or a self-hosted pool when one is configured.
+    runs-on: ${{ fromJSON(github.event.client_payload.ctx.runsOn) }}
     # Only the package suites use it; the container costs a couple of seconds elsewhere. A random
     # host port, because several runners share one VM.
     services:
