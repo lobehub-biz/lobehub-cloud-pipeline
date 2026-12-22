@@ -1,6 +1,6 @@
 import { dispatchSignature, hmac, logSignature, timingSafeEqual, verifyGithub } from './crypto';
 import { DEFAULT_JOBS, JOBS_KEY, LABEL, pools, ENSURE_SECONDS, PROBE_SECONDS, WATCHDOG_RETRY_SECONDS, WATCHDOG_SECONDS, WATCHDOG_TRIES, type Env, type JobSpec, type Pool, type WatchdogMessage } from './env';
-import { addLabel, closeCheck, createCheck, dispatch, installToken, updateSummary } from './github';
+import { addLabel, closeCheck, createCheck, dispatch, installToken, pullFor, updateSummary } from './github';
 import { startsRun } from './events';
 import { jobSpecs } from './jobs';
 import { logFeed, logList } from './logfeed';
@@ -672,9 +672,19 @@ async function rerun(url: URL, request: Request, env: Env): Promise<Response> {
   }
   if (!targets.length) return json({ started: 0 });
 
-  await Promise.all(
-    targets.map((spec) => startJob(env, installation, spec, { sha, pr: null, base: null, baseSha: null, headRef: null, installationId: installation })),
-  );
+  // A rerun has no payload: recover the PR so the build still knows what to diff against, otherwise
+  // the size gate has an empty base and fails on `origin/...HEAD`.
+  const pull = await pullFor(env.PRIVATE_REPO, sha, await installToken(env, env.PRIVATE_REPO, { pull_requests: 'read' }, installation)).catch(() => null);
+  const run = {
+    sha,
+    pr: pull?.number ?? null,
+    base: pull?.base ?? null,
+    baseSha: pull?.baseSha ?? null,
+    headRef: pull?.headRef ?? null,
+    installationId: installation,
+  };
+
+  await Promise.all(targets.map((spec) => startJob(env, installation, spec, run)));
 
   return json({ started: targets.length });
 }

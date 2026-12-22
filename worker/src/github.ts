@@ -97,6 +97,27 @@ export async function createCheck(env: Env, token: string, repo: string, sha: st
  * cannot know the id it needs: the workflow normally closes the same check itself.
  */
 /** Rewrites the summary of an open check. Used to record the pool once one accepts the job. */
+/**
+ * The pull request a commit belongs to. A rerun has only a sha, and the workflow needs the base ref
+ * to diff against, so it is looked up rather than left empty.
+ */
+export async function pullFor(repo: string, sha: string, token: string) {
+  const response = await fetch(`${API}/repos/${repo}/commits/${sha}/pulls`, {
+    headers: { ...HEADERS, authorization: `Bearer ${token}`, accept: 'application/vnd.github+json' },
+  });
+  if (!response.ok) return null;
+
+  const list = (await response.json()) as {
+    number: number;
+    base?: { ref?: string; sha?: string };
+    head?: { ref?: string };
+  }[];
+  const pull = list[0];
+  if (!pull) return null;
+
+  return { number: pull.number, base: pull.base?.ref ?? null, baseSha: pull.base?.sha ?? null, headRef: pull.head?.ref ?? null };
+}
+
 export async function updateSummary(
   env: Env,
   token: string,
