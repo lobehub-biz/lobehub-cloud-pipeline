@@ -28,8 +28,12 @@ Where a job runs is chosen per dispatch, from the `POOLS` variable; `DEFAULT_POO
 workflow plus the `runs-on` labels it accepts:
 
 ```toml
-POOLS = '[{"id":"self","repo":"lobehub-biz/lobehub-cloud-pipeline","weight":10,"runsOn":["build"]},{"id":"hosted","repo":"lobehub-biz/lobehub-cloud-pipeline","weight":8,"runsOn":["ubuntu-latest"]}]'
+POOLS = '[{"id":"self","repo":"lobehub-biz/lobehub-cloud","weight":12,"runsOn":["self-hosted","lobehub-cloud-ci"]},{"id":"public","repo":"lobehub-biz/lobehub-cloud-pipeline","weight":9,"runsOn":["ubuntu-latest"]},{"id":"private","repo":"lobehub-biz/lobehub-cloud","weight":6,"runsOn":["ubuntu-latest"]}]'
 ```
+
+`lobehub-cloud` carries its own `relay-build.yml`; the public orchestration repo stays as the free
+pool. `repository_dispatch` only runs workflows on the default branch, so a pool repo without the
+workflow on `main` accepts the dispatch and produces nothing — the probe then moves the job on.
 
 The pick is `weight - consecutiveFailures * 40 - inFlight * 20`, so an idle, healthy pool wins and a
 broken one is skipped before its weight matters. The first two ranked pools are tried in order, and
