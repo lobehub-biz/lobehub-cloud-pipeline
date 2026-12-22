@@ -18,6 +18,11 @@ product source.
 The workflow file is read from this repository's default branch. Draft pull requests are not built;
 marking one ready builds it, and so does every push after that.
 
+A push to a pull request supersedes the commit before it: the workflow's `concurrency` group keeps
+one run per stage and PR, and the relay closes the previous commit's checks as `cancelled` in the
+same breath. A cancelled check is a normal outcome, not a failure, and the watchdog ignores it. Only
+the newest commit of a PR has to be green.
+
 ## For agents
 
 Everything is behind Cloudflare Access, so a `curl` without a token gets a login page. Every check's
