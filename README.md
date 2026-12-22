@@ -9,7 +9,10 @@ product source.
 
 ## How a run starts
 
-1. A push or a ready-for-review transition on `lobehub-cloud` fires our GitHub App.
+1. A pull request into `main` on `lobehub-cloud` (opened, pushed, reopened, marked ready, or given
+   the run label) fires our GitHub App. A push to `main` itself builds nothing: the PR already ran
+   every stage, `test.yml` covers `main` on a schedule, and the base-relative gates have no base on
+   a push.
 2. The App's receiver (a Cloudflare Worker, [`worker/`](./worker)) verifies the webhook, opens one
    `in_progress` check per stage, and dispatches this repository with a commit SHA and a job id.
 3. The dispatch carries an HMAC over `sha.job.timestamp`, valid for five minutes. The workflow
