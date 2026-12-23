@@ -126,7 +126,7 @@ export default {
         const previous = body.pool;
         // With a single pool there is nothing to move to, so the pool itself is tried again: a
         // dispatch can be dropped without the pool being at fault. Two attempts, then the timeout.
-        const ranked = await pickPool(env);
+        const ranked = (await take(env, sha, job)).pools.map((id) => pools(env).find((pool) => pool.id === id)!);
         const next = tried.length < 2 ? (ranked.find((pool) => !tried.includes(pool.id)) ?? ranked[0]) : undefined;
         if (next) {
           try {
@@ -146,7 +146,7 @@ export default {
       const attempt = body.tried ?? [];
       const from = body.pool;
       if (attempt.length < 2) {
-        const ranked = await pickPool(env);
+        const ranked = (await take(env, sha, job)).pools.map((id) => pools(env).find((pool) => pool.id === id)!);
         const next = ranked.find((pool) => !attempt.includes(pool.id)) ?? ranked[0];
 
         if (next) {
@@ -343,8 +343,9 @@ async function unmarkLive(env: Env, pool: string, sha: string, job: string) {
 
 /** Consecutive failures, halved back on every success so a recovered pool returns. */
 async function health(env: Env, pool: string): Promise<{ ok: number; fails: number }> {
-  const [ok, fails] = await Promise.all([env.KV.get(`ok:${pool}`), env.KV.get(`fails:${pool}`)]);
-  return { ok: Number(ok ?? 0), fails: Number(fails ?? 0) };
+  const [ok, byPool] = await Promise.all([env.KV.get(`ok:${pool}`), env.KV.get('fails:byPool')]);
+  const fails = (JSON.parse(byPool ?? '{}') as Record<string, number>)[pool] ?? 0;
+  return { ok: Number(ok ?? 0), fails };
 }
 
 async function recordOutcome(env: Env, pool: string, result: string) {
@@ -352,11 +353,15 @@ async function recordOutcome(env: Env, pool: string, result: string) {
 
   if (result === 'success') {
     await env.KV.put(`ok:${pool}`, String(ok + 1), { expirationTtl: 86_400 });
-    await env.KV.put(`fails:${pool}`, String(Math.floor(fails / 2)), { expirationTtl: 86_400 });
+    const all = JSON.parse((await env.KV.get('fails:byPool')) ?? '{}') as Record<string, number>;
+    all[pool] = Math.floor(fails / 2);
+    await env.KV.put('fails:byPool', JSON.stringify(all), { expirationTtl: 86_400 });
     return;
   }
 
-  await env.KV.put(`fails:${pool}`, String(fails + 1), { expirationTtl: 86_400 });
+  const all = JSON.parse((await env.KV.get('fails:byPool')) ?? '{}') as Record<string, number>;
+  all[pool] = fails + 1;
+  await env.KV.put('fails:byPool', JSON.stringify(all), { expirationTtl: 86_400 });
 }
 
 /**
@@ -364,6 +369,7 @@ async function recordOutcome(env: Env, pool: string, result: string) {
  * ranked pool is returned even when everything looks sick, so a bad minute never stops a build.
  */
 /** Ranked, best first. The callers try them in order, so a dead pool costs one attempt, not the job. */
+/** Ranked pools without claiming one; kept for callers that only need the order. */
 export async function pickPool(env: Env): Promise<Pool[]> {
   const scored = await Promise.all(
     pools(env).map(async (pool) => {
