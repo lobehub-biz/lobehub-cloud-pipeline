@@ -4,6 +4,12 @@ import { jobSpecs } from './jobs';
 const PLAIN = 'text/plain; charset=utf-8';
 
 /**
+ * Nothing yet is a real state: the job sits in a runner queue and writes nothing until it is taken.
+ * An empty body is an empty page in a browser, which reads as broken.
+ */
+const QUEUED = 'The job has not written any output yet — it is still queued. Reload in a moment.\n';
+
+/**
  * The machine view of a run: what an agent reads instead of the Access-walled page.
  *
  * `/log/<sha>` lists the jobs with their signed text URLs, `/log/<sha>/<job>` returns one log.
@@ -35,7 +41,7 @@ export async function logFeed(sha: string, job: string, tail: number | null, env
   if (!object) {
     const live = await env.ROOMS.get(env.ROOMS.idFromName(key)).fetch(`https://room/${key}/since?from=0`);
     const body = await live.text();
-    return new Response(tail && tail > 0 ? body.split('\n').slice(-tail).join('\n') : body, {
+    return new Response(body || QUEUED, {
       headers: { 'cache-control': 'no-store', 'content-type': PLAIN, 'x-robots-tag': 'noindex' },
     });
   }
@@ -48,7 +54,7 @@ export async function logFeed(sha: string, job: string, tail: number | null, env
 
   if (tail && tail > 0) body = body.split('\n').slice(-tail).join('\n');
 
-  return new Response(body, {
+  return new Response(body || QUEUED, {
     headers: { 'cache-control': 'private, max-age=30', 'content-type': PLAIN, 'x-robots-tag': 'noindex' },
   });
 }
