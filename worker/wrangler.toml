@@ -18,9 +18,17 @@ custom_domain = true
 name = "ROOMS"
 class_name = "LogRoom"
 
+[[durable_objects.bindings]]
+name = "BOARD"
+class_name = "PoolBoard"
+
 [[migrations]]
 tag = "v1"
 new_classes = ["LogRoom"]
+
+[[migrations]]
+tag = "v2"
+new_classes = ["PoolBoard"]
 
 [[queues.producers]]
 binding = "WATCHDOG"
@@ -28,6 +36,9 @@ queue = "relay-watchdog"
 
 [[queues.consumers]]
 queue = "relay-watchdog"
+# One at a time: dispatching is a read-modify-write on the pool counts, and a burst handled in
+# parallel reads the same counts and picks the same pool.
+max_concurrency = 1
 max_batch_size = 10
 max_retries = 3
 
@@ -45,7 +56,7 @@ bucket_name = "lobehub-cloud-build-logs"
 PRIVATE_REPO = "lobehub-biz/lobehub-cloud"
 MIRROR_REPO = "lobehub-biz/lobehub-cloud-pipeline"
 # Our own Macs first, the free public orchestration repo next, the paid private repo as the floor.
-POOLS = '[{"id":"self","repo":"lobehub-biz/lobehub-cloud","weight":12,"runsOn":["self-hosted","lobehub-cloud-ci"]},{"id":"public","repo":"lobehub-biz/lobehub-cloud-pipeline","weight":9,"runsOn":["ubuntu-latest"]},{"id":"private","repo":"lobehub-biz/lobehub-cloud","weight":6,"runsOn":["ubuntu-latest"]}]'
+POOLS = '[{"id":"self","repo":"lobehub-biz/lobehub-cloud","weight":12,"runsOn":["self-hosted","lobehub-cloud-ci"],"max":2},{"id":"public","repo":"lobehub-biz/lobehub-cloud-pipeline","weight":9,"runsOn":["ubuntu-latest"]},{"id":"private","repo":"lobehub-biz/lobehub-cloud","weight":6,"runsOn":["ubuntu-latest"]}]'
 APP_ID = "6272216"
 DAILY_CAP = "400"
 # The Access app in front of this worker; a signed-in teammate may retry without a link signature.

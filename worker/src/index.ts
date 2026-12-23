@@ -9,6 +9,7 @@ import { runView } from './run';
 import { viewer } from './viewer';
 
 export { LogRoom } from './room';
+export { PoolBoard } from './board';
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -317,21 +318,27 @@ async function safe(run: () => Promise<unknown>) {
  * recovers from a missed decrement, and every path that ends a run has to remember a number. A key
  * carries its own deadline instead, so a leak heals within the TTL.
  */
-async function inFlight(env: Env, pool: string): Promise<number> {
-  const listed = await env.KV.list({ prefix: `live:${pool}:` });
-  return listed.keys.length;
-}
+const board = (env: Env) => env.BOARD.get(env.BOARD.idFromName('pools'));
 
-function liveKey(sha: string, job: string) {
-  return `${sha}:${job}`;
+/** Occupancy lives in the board: KV listings are a snapshot that lags behind a write. */
+async function inFlight(env: Env, pool: string): Promise<number> {
+  const response = await board(env).fetch('https://board/count');
+  const { counts } = (await response.json()) as { counts: Record<string, number> };
+  return counts[pool] ?? 0;
 }
 
 async function markLive(env: Env, pool: string, sha: string, job: string) {
-  await env.KV.put(`live:${pool}:${liveKey(sha, job)}`, '1', { expirationTtl: 900 });
+  await board(env).fetch(`https://board/take?key=${sha}:${job}&pool=${pool}`);
+}
+
+/** Claim a pool for this job and get the ranked candidates in one atomic answer. */
+async function take(env: Env, sha: string, job: string): Promise<{ pool: string | null; pools: string[] }> {
+  const response = await board(env).fetch(`https://board/take?key=${sha}:${job}`);
+  return (await response.json()) as { pool: string | null; pools: string[] };
 }
 
 async function unmarkLive(env: Env, pool: string, sha: string, job: string) {
-  await env.KV.delete(`live:${pool}:${liveKey(sha, job)}`);
+  await board(env).fetch(`https://board/release?key=${sha}:${job}`);
 }
 
 /** Consecutive failures, halved back on every success so a recovered pool returns. */
@@ -361,11 +368,13 @@ export async function pickPool(env: Env): Promise<Pool[]> {
   const scored = await Promise.all(
     pools(env).map(async (pool) => {
       const [{ fails }, busy] = await Promise.all([health(env, pool.id), inFlight(env, pool.id)]);
-      return { pool, score: pool.weight - fails * 40 - busy * 20 };
+      return { pool, busy, full: pool.max !== undefined && busy >= pool.max, score: pool.weight - fails * 40 - busy * 20 };
     }),
   );
 
-  return scored.sort((a, b) => b.score - a.score).map((entry) => entry.pool);
+  // Full pools go last rather than out: a burst must still land somewhere, but not eight jobs on one
+  // runner. The weight only decides between pools that can take more.
+  return scored.sort((a, b) => Number(a.full) - Number(b.full) || b.score - a.score).map((entry) => entry.pool);
 }
 
 type Run = { sha: string; pr: number | null; base: string | null; baseSha: string | null; headRef: string | null; installationId: number | undefined };
@@ -376,7 +385,10 @@ type Run = { sha: string; pr: number | null; base: string | null; baseSha: strin
  */
 async function startJob(env: Env, installationId: number | undefined, spec: JobSpec, run: Run): Promise<void> {
   const job = spec.id;
-  const candidates = await pickPool(env);
+  const claim = await take(env, run.sha, job);
+  if (!claim.pool) throw new Error('no pool available');
+  const byId = new Map(pools(env).map((pool) => [pool.id, pool]));
+  const candidates = claim.pools.map((id) => byId.get(id)).filter((pool) => pool !== undefined);
   const checks = await installToken(env, spec.repo, { checks: 'write' }, installationId);
   const ts = String(Date.now());
   const key = `logs/${job}/${run.sha}-${ts}-${crypto.randomUUID()}`;
@@ -435,11 +447,11 @@ async function startJob(env: Env, installationId: number | undefined, spec: JobS
   let lastError: unknown;
   for (const pool of candidates.slice(0, 2)) {
     try {
+      // Claim before dispatching: the window between reading the counts and writing them is exactly
+      // what let a burst of eight all see an empty pool and all pick it.
+      await safe(() => markLive(env, pool.id, run.sha, job));
       const token = await installToken(env, pool.repo, { contents: 'write' }, run.installationId);
       await dispatch(env, pool.repo, token, { ...payload, ctx: { ...payload.ctx, runsOn: JSON.stringify(pool.runsOn) } });
-
-      // Bookkeeping after the dispatch: a rate-limited KV write must not resend a running job.
-      await safe(() => markLive(env, pool.id, run.sha, job));
       await safe(() => env.KV.put(`poolof:${run.sha}:${job}`, pool.id, { expirationTtl: 7 * 86_400 }));
       await safe(() => notePool(pool.id));
 

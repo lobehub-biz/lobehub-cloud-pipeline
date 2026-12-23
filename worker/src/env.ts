@@ -14,6 +14,7 @@ export interface Env {
   PRIVATE_REPO: string;
   RELAY_SECRET: string;
   ROOMS: DurableObjectNamespace<import('./room').LogRoom>;
+  BOARD: DurableObjectNamespace<import('./board').PoolBoard>;
   VIEWER_BASE: string;
   WATCHDOG: Queue<WatchdogMessage>;
 }
@@ -79,7 +80,14 @@ export const DEFAULT_JOBS: JobSpec[] = [
 
 export const LABEL = 'ci:build';
 /** A place a job can run. `repo` carries the workflow, `runsOn` the labels it needs. */
-export type Pool = { id: string; repo: string; weight: number; runsOn: string[] };
+export type Pool = {
+  id: string;
+  repo: string;
+  weight: number;
+  runsOn: string[];
+  /** Jobs allowed at once. A weight penalty only ranks a pool, it never stops it taking every job. */
+  max?: number;
+};
 
 /** One pool until a second one exists. Order does not matter; the score decides. */
 export const DEFAULT_POOLS: Pool[] = [
