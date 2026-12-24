@@ -458,3 +458,25 @@ test('a close worker interrupted by reopening cannot cancel the new same-SHA att
   expect(state.leases.some((lease) => lease.key === freshKey)).toBe(true);
   expect(patches.filter((patch) => patch.url.endsWith(`/check-runs/${fresh.checkId}`)).every((patch) => !patch.body.conclusion)).toBe(true);
 });
+
+test('every attempt of a job is indexed for the run page, migrations included', async () => {
+  await startJob(env, 1, spec, run);
+  const first = key();
+  ageDispatch(first, 300);
+  await handleWatchdog(env, queue.find((item) => item.body.kind === 'probe').body);
+  expect(JSON.parse(kv.get('attempts:abc123:pr-gates')!)).toEqual([first, key()]);
+});
+
+test('a scope-skipped success is remembered without changing the check conclusion', async () => {
+  await startJob(env, 1, spec, run);
+  await call('started', key(), { run: 'run1' });
+  await call('done', key(), { run: 'run1', result: 'success', skipped: '1' });
+  expect(kv.get('skipped:abc123:pr-gates')).toBe(key());
+  expect(patches.filter((patch) => patch.body.conclusion).map((patch) => patch.body.conclusion)).toEqual(['success']);
+});
+
+test('a terminal summary is kept on the attempt for the run page', async () => {
+  await startJob(env, 1, spec, run);
+  await cancelAttempt(env, key());
+  expect(JSON.parse(kv.get(`attempt:${key()}`)!).summary).toBe('Superseded by a newer commit or an explicit retry.');
+});

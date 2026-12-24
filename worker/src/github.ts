@@ -140,13 +140,15 @@ export async function pullFor(repo: string, sha: string, token: string) {
 
   const list = (await response.json()) as {
     number: number;
+    title?: string;
+    user?: { login?: string };
     base?: { ref?: string; sha?: string };
     head?: { ref?: string };
   }[];
   const pull = list[0];
   if (!pull) return null;
 
-  return { number: pull.number, base: pull.base?.ref ?? null, baseSha: pull.base?.sha ?? null, headRef: pull.head?.ref ?? null };
+  return { number: pull.number, title: pull.title, author: pull.user?.login, base: pull.base?.ref ?? null, baseSha: pull.base?.sha ?? null, headRef: pull.head?.ref ?? null };
 }
 
 export async function updateSummary(

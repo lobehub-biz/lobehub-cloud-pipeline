@@ -37,12 +37,18 @@ export async function logFeed(sha: string, job: string, tail: number | null, env
   if (!key) return new Response('no such job in this run\n', { status: 404 });
 
   const object = await env.LOGS.get(key);
-  // Still running: the archive is only written on `/done`, so the live ring is the source.
+  // Still running: the archive is only written on `/done`, so the live ring is the source. The ring
+  // keeps the last 512 KB; `x-ring-start` says how much of the log came before it.
   if (!object) {
     const live = await env.ROOMS.get(env.ROOMS.idFromName(key)).fetch(`https://room/${key}/since?from=0`);
     const body = await live.text();
-    return new Response(body || QUEUED, {
-      headers: { 'cache-control': 'no-store', 'content-type': PLAIN, 'x-robots-tag': 'noindex' },
+    const raw = await env.KV.get(`attempt:${key}`);
+    const attempt = raw ? (JSON.parse(raw) as { finishedAt?: number; result?: string; summary?: string }) : null;
+    const empty = attempt?.finishedAt
+      ? `No output was recorded for this attempt (${attempt.result ?? 'finished'}).${attempt.summary ? ` ${attempt.summary}` : ''}\n`
+      : QUEUED;
+    return new Response(body || empty, {
+      headers: { 'cache-control': 'no-store', 'content-type': PLAIN, 'x-robots-tag': 'noindex', 'x-ring-start': live.headers.get('x-ring-start') ?? '0' },
     });
   }
 
@@ -52,9 +58,17 @@ export async function logFeed(sha: string, job: string, tail: number | null, env
     return again ? new Response(again.body).text() : '';
   });
 
-  if (tail && tail > 0) body = body.split('\n').slice(-tail).join('\n');
+  // A tail drops the head of the log; the offset keeps line numbers comparable with the whole log.
+  let offset = 0;
+  if (tail && tail > 0) {
+    const lines = body.split('\n');
+    const ended = lines.at(-1) === '';
+    if (ended) lines.pop();
+    offset = Math.max(0, lines.length - tail);
+    body = lines.slice(offset).join('\n') + (ended ? '\n' : '');
+  }
 
   return new Response(body || QUEUED, {
-    headers: { 'cache-control': 'private, max-age=30', 'content-type': PLAIN, 'x-robots-tag': 'noindex' },
+    headers: { 'cache-control': 'private, max-age=30', 'content-type': PLAIN, 'x-robots-tag': 'noindex', 'x-line-offset': String(offset) },
   });
 }

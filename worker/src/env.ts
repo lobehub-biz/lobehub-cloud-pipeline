@@ -114,4 +114,3 @@ export function pools(env: Env): Pool[] {
 }
 
 export const RUN_DEADLINE_SECONDS = 47 * 60;
-export const VIEWER_TTL_SECONDS = 60 * 60;

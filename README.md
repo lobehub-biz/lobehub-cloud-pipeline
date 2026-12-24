@@ -55,9 +55,17 @@ must therefore carry the same `build.yml`; drift between pool repos is drift in 
 
 ### Retrying
 
-The run page (`/r/<sha>`) has "retry failed" and "retry all". Two ways in: the link signature, or the
-Cloudflare Access session in front of the worker. The signature outlives the log link by a week so an
-overnight timeout is still re-runnable; a signed-in teammate needs no signature at all.
+The run page (`/r/<sha>`) leads with what failed: one card per failed job with the reason and the
+lines around the first error, then live tails of running jobs, the queue, and what passed. Its split
+button reruns the failed jobs; its menu reruns the current job or everything, and cancels unfinished
+jobs (`POST /rerun/<sha>?mode=failed|job|all`, `POST /cancel/<sha>?job=<id>|all`). Each failure card
+and the log view (`/r/<sha>#job=<id>&L=<n>`, Esc back, `j`/`k` between jobs, `e` between errors)
+can copy the failure for an agent: the excerpt and the failed step's last 200 lines, because `/log/*`
+sits behind Access too. The page follows the system light or dark theme; `⇧D` switches it.
+
+Two ways in, for every read and action: the link signature, or the Cloudflare Access session in front
+of the worker. Links the relay hands out are signed for a week; a signed-in teammate needs none, so a
+browser never meets an expired link.
 
 A dispatch is probed every minute. Runner and service-container initialization get a five-minute
 grace period from dispatch before unclaimed work moves to an untried healthy pool. Waiting for
@@ -129,8 +137,9 @@ suite rather than to silence.
 watchdog queue, and the reader. It is the only part of this repository that runs at request time.
 
 - `POST /webhook` — verified webhook intake, dispatches the jobs of one commit
-- `POST /rerun/<sha>` — rerun the failed stages, or all of them
-- `/r/<sha>`, `/v/<key>`, `/a/<key>` — run page, one stage, one archive
+- `POST /rerun/<sha>`, `POST /cancel/<sha>` — rerun failed, one or all jobs; cancel unfinished ones
+- `/r/<sha>`, `/r/<sha>/state`, `/log/<sha>/<job>`, `/a/<key>` — run page, its JSON, one log as text, one archive
+- `/v/<key>` — an old per-log link, redirected to its job on the run page
 - `/ingest`, `/put`, `/done`, `/started`, `/scope` — the write side, used by the jobs themselves
 
 The whole surface is walled by Cloudflare Access: pages want a person, writes want the `pipeline-ci`

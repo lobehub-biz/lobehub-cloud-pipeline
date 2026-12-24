@@ -2,12 +2,13 @@ import { dispatchSignature, hmac, logSignature, timingSafeEqual } from './crypto
 import { pools, PROBE_SECONDS, RUN_DEADLINE_SECONDS, STARTUP_GRACE_SECONDS, type Env, type JobSpec, type WatchdogMessage } from './env';
 import { closeCheck, createCheckRetrying, dispatch, installToken } from './github';
 import { reconcile } from './reconcile';
+import { recordAttempt } from './records';
 
 export type Run = { sha: string; pr: number | null; base: string | null; baseSha: string | null; headRef: string | null; installationId?: number; generation?: string };
 export type Attempt = Run & {
   key: string; job: string; name: string; repo: string; checkId: number; pool?: string;
   script?: string; args?: string; timeout?: number; tried: string[]; createdAt: number;
-  runUrl?: string; runner?: string; dispatchedAt?: number; startedAt?: number; finishedAt?: number; result?: string;
+  runUrl?: string; runner?: string; dispatchedAt?: number; startedAt?: number; finishedAt?: number; result?: string; summary?: string;
 };
 const TTL = 7 * 86_400;
 const checkName = (spec: JobSpec) => spec.name ?? `relay / ${spec.id}`;
@@ -94,6 +95,7 @@ export async function startJob(env: Env, installationId: number | undefined, spe
   await env.KV.put(`runkey:${run.sha}:${spec.id}`, key, { expirationTtl: TTL });
   await env.KV.put(`result:${run.sha}:${spec.id}`, 'running', { expirationTtl: TTL });
   await save(env, attempt);
+  await recordAttempt(env, run.sha, spec.id, key);
   await boardCall(env, 'activate', key, { slot: `${run.sha}:${spec.id}` });
   await env.WATCHDOG.send(message(attempt), { delaySeconds: RUN_DEADLINE_SECONDS });
   await sendAttempt(env, attempt);
@@ -155,6 +157,7 @@ async function nextAttempt(env: Env, previous: Attempt) {
   await env.WATCHDOG.send(message(attempt), { delaySeconds: RUN_DEADLINE_SECONDS });
   const advanced = await boardCall(env, 'advance', previous.key, { slot: `${previous.sha}:${previous.job}`, next: attempt.key });
   if (!advanced.accepted) return;
+  await recordAttempt(env, attempt.sha, attempt.job, attempt.key);
   await env.KV.put(`runkey:${attempt.sha}:${attempt.job}`, attempt.key, { expirationTtl: TTL });
   await sendAttempt(env, attempt);
 }
@@ -165,6 +168,7 @@ async function terminal(env: Env, attempt: Attempt, result: 'success' | 'failure
   result = settled.result;
   attempt.result = result;
   attempt.finishedAt = Date.now();
+  if (summary) attempt.summary = summary;
   // Do not write done before GitHub acknowledges the update. An outage must remain retryable.
   await save(env, attempt);
   await patchCheck(env, attempt, result, summary);
@@ -282,6 +286,10 @@ export async function done(request: Request, url: URL, env: Env) {
   if (!owner || lease?.owner !== owner) return new Response('not the execution owner', { status: 409 });
   const result = url.searchParams.get('result');
   if (!['success', 'failure', 'cancelled'].includes(result ?? '')) return new Response('invalid result', { status: 400 });
+  // A scope skip still passes the check; only the run page tells it apart from a real pass.
+  if (result === 'success' && url.searchParams.get('skipped') === '1') {
+    await env.KV.put(`skipped:${attempt.sha}:${attempt.job}`, attempt.key, { expirationTtl: TTL });
+  }
   await terminal(env, attempt, result as 'success' | 'failure' | 'cancelled');
   await env.ROOMS.get(env.ROOMS.idFromName(attempt.key)).fetch(`https://room/${attempt.key}/done`, { method: 'POST' });
   return new Response('ok');

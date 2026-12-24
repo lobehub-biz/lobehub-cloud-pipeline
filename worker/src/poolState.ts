@@ -45,6 +45,13 @@ export function transition(state: PoolState, config: Pool[], action: string, inp
     state.results[input.key] ??= { result: input.outcome!, until: now + 7 * 86_400_000 };
     return { accepted: true, result: state.results[input.key].result };
   }
+  // Read-only: what the run page shows beside a queued job.
+  if (action === 'occupancy') {
+    return { pools: config.map((pool) => {
+      const until = state.failures[pool.id]?.until ?? 0;
+      return { id: pool.id, busy: state.leases.filter((lease) => lease.pool === pool.id).length, max: pool.max, ...(until > now ? { circuitUntil: until } : {}) };
+    }) };
+  }
   const existing = state.leases.find((lease) => lease.key === input.key);
   const ranked = rankPools(config, state, now, input.key).filter((pool) => !input.exclude?.includes(pool.id));
   if (action === 'rank') return { pools: ranked.map((pool) => pool.id) };

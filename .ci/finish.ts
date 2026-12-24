@@ -83,6 +83,8 @@ const run = need('RUN_URL');
 const url = new URL(`${viewerBase}/done/${key}`);
 url.searchParams.set('result', result);
 url.searchParams.set('run', run);
+// A job that scope told to skip exits 0; the check stays green, the run page says "skipped".
+if (result === 'success' && env.CI_SKIPPED && existsSync(env.CI_SKIPPED)) url.searchParams.set('skipped', '1');
 let accepted = false;
 for (let attempt = 0; attempt < 3; attempt++) {
   const response = await fetch(url, {

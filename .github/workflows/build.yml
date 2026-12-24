@@ -57,6 +57,7 @@ jobs:
       # `runner` is not available in job-level env; the workspace parent is the runner work dir.
       CI_LOG: ${{ github.workspace }}/../ci.log
       CI_FAILED: ${{ github.workspace }}/../ci.failed
+      CI_SKIPPED: ${{ github.workspace }}/../ci.skipped
       CI_DONE: ${{ github.workspace }}/../ci.done
     steps:
       # A stale or forged dispatch is refused here, not only at the worker.
@@ -129,6 +130,8 @@ jobs:
           set -euo pipefail
           : > "$CI_LOG"
           : > "$CI_FAILED"
+          # Self-hosted runners keep the workspace; a marker from the last job must not mark this one skipped.
+          rm -f "$CI_SKIPPED"
           echo "INGEST_URL=$VIEWER_BASE/ingest/$LOG_KEY" >> "$GITHUB_ENV"
           echo "INGEST_SIG=$(printf '%s' "$LOG_KEY" | openssl dgst -sha256 -hmac "$RELAY_SECRET" -hex | sed 's/^.* //')" >> "$GITHUB_ENV"
 

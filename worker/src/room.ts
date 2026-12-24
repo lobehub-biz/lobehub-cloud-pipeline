@@ -1,10 +1,10 @@
 import { DurableObject } from 'cloudflare:workers';
 
 import type { Env } from './env';
+import { ringSince, type Chunk } from './ring';
 
 const RING_LIMIT = 512 * 1024;
 
-type Chunk = { offset: number; text: string };
 
 /**
  * One instance per run. Purely a realtime pipe: the ring only serves the gap between what a
@@ -15,7 +15,6 @@ export class LogRoom extends DurableObject<Env> {
   private ring: Chunk[] = [];
   private bytes = 0;
   private total = 0;
-  private subscribers = new Set<WebSocket>();
 
   override async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
@@ -29,9 +28,10 @@ export class LogRoom extends DurableObject<Env> {
     }
     // The same ring over plain HTTP, for a client that cannot hold a socket open.
     if (request.method === 'GET') {
-      const from = Number(url.searchParams.get('from') ?? 0);
-      const tail = this.ring.map((chunk) => chunk.text).join('');
-      return new Response(tail.slice(Math.max(0, from - (this.total - tail.length))));
+      const held = this.ring.reduce((sum, chunk) => sum + chunk.text.length, 0);
+      return new Response(ringSince(this.ring, this.total, Number(url.searchParams.get('from') ?? 0)).join(''), {
+        headers: { 'x-ring-start': String(this.total - held) },
+      });
     }
 
     const chunk = await request.text();
@@ -42,39 +42,29 @@ export class LogRoom extends DurableObject<Env> {
     this.bytes += chunk.length;
     while (this.bytes > RING_LIMIT && this.ring.length > 1) this.bytes -= this.ring.shift()!.text.length;
 
-    for (const socket of this.subscribers) {
+    // The runtime's list, not an in-memory set: after hibernation a fresh instance has no set.
+    for (const socket of this.ctx.getWebSockets()) {
       try {
         socket.send(chunk);
-      } catch {
-        this.subscribers.delete(socket);
-      }
+      } catch {}
     }
     return new Response('ok');
   }
 
-  /** `from` is the byte length the page already holds, so the archive is not re-sent. */
+  /** `from` is the length the page already holds, so the archive is not re-sent; negative asks for a tail. */
   private upgrade(from: number): Response {
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
 
     this.ctx.acceptWebSocket(server);
-    this.subscribers.add(server);
 
-    for (const chunk of this.ring) {
-      const end = chunk.offset + chunk.text.length;
-      if (end <= from) continue;
-      server.send(chunk.offset >= from ? chunk.text : chunk.text.slice(from - chunk.offset));
-    }
+    for (const text of ringSince(this.ring, this.total, from)) server.send(text);
 
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  override async webSocketClose(socket: WebSocket) {
-    this.subscribers.delete(socket);
-  }
-
-  override async webSocketError(socket: WebSocket) {
-    this.subscribers.delete(socket);
+  override async webSocketClose(socket: WebSocket, code: number) {
+    try { socket.close(code); } catch {}
   }
 
   /**
@@ -82,12 +72,11 @@ export class LogRoom extends DurableObject<Env> {
    * alarm is only a backstop for a run that never calls this.
    */
   private async finish() {
-    for (const socket of this.subscribers) {
+    for (const socket of this.ctx.getWebSockets()) {
       try {
         socket.close(1000, 'run finished');
       } catch {}
     }
-    this.subscribers.clear();
     this.ring = [];
     this.bytes = 0;
     await this.ctx.storage.deleteAll();

@@ -64,3 +64,21 @@ test('an interrupted initializer retains its external id after its creation lock
   const resumed = transition(state, config, 'register', { key: 'third', slot: 'sha:job' }, 60_001);
   expect(resumed).toMatchObject({ accepted: true, key: 'first' });
 });
+
+describe('occupancy', () => {
+  test('counts live leases per pool, reports open circuits, and changes nothing', () => {
+    const state = emptyState();
+    transition(state, config, 'take', { key: 'a' }, 0);
+    transition(state, config, 'take', { key: 'b' }, 0);
+    transition(state, config, 'take', { key: 'c' }, 0);
+    transition(state, config, 'release', { key: 'c', outcome: 'infra-failure' }, 1);
+    const before = JSON.stringify(state);
+    const { pools } = transition(state, config, 'occupancy', { key: '' }, 2) as { pools: { id: string; busy: number; max?: number; circuitUntil?: number }[] };
+    expect(pools).toEqual([
+      { id: 'self', busy: 2, max: 2 },
+      { id: 'public', busy: 0, max: 2, circuitUntil: 1 + 5 * 60_000 },
+      { id: 'private', busy: 0, max: 1 },
+    ]);
+    expect(JSON.stringify(state)).toBe(before);
+  });
+});

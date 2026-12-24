@@ -1,17 +1,21 @@
+import { cancel, rerun } from './actions';
+import { expiredPage, readAllowed, verifyAccess } from './auth';
 import { hmac, logSignature, timingSafeEqual, verifyGithub } from './crypto';
 import { LABEL, ENSURE_SECONDS, type Env, type JobSpec, type WatchdogMessage } from './env';
-import { closeCheck, installToken, pullFor } from './github';
+import { closeCheck, installToken } from './github';
 import { startsRun } from './events';
 import { changedFiles } from './scope';
 import { planJobs } from './planning';
 import { cancelClosedPr, cancellationState } from './closedPr';
 import { jobSpecs } from './jobs';
 import { logFeed, logList } from './logfeed';
+import { runLink } from './links';
 import { prune } from './prune';
+import { rememberPr } from './records';
 import { reconcile } from './reconcile';
 import { boardCall, startJob, started, done, handleWatchdog, cancelAttempt } from './scheduling';
-import { runView } from './run';
-import { viewer } from './viewer';
+import { runState } from './state';
+import { asset, runPage } from './ui/shell';
 
 export { LogRoom } from './room';
 export { PoolBoard } from './board';
@@ -23,13 +27,11 @@ const text = (body: string, status: number) => new Response(body, { status });
 /** A job may pin its check name, because a required-check ruleset matches the name, not the id. */
 const checkName = (job: string, pinned?: string) => pinned ?? `relay / ${job}`;
 
-/** Signature check shared by ingest, viewer and archive. */
-async function signed(url: URL, env: Env) {
+/** A log key the reader may open: its own signature, or an Access session. */
+async function signed(request: Request, url: URL, env: Env) {
   const key = url.pathname.replace(/^\/(?:v|a|watch)\//, '');
-  const exp = Number(url.searchParams.get('exp') ?? 0);
   if (!key) return null;
-  if (exp && Date.now() / 1000 > exp) return null;
-  return timingSafeEqual(await logSignature(key, exp, env.RELAY_SECRET), url.searchParams.get('sig') ?? '') ? key : null;
+  return (await readAllowed(request, url, env, key)) ? key : null;
 }
 
 export default {
@@ -37,6 +39,7 @@ export default {
     const url = new URL(request.url);
 
     if (url.pathname === '/health') return json({ ok: true });
+    if (url.pathname.startsWith('/_/')) return asset(url.pathname) ?? text('not found', 404);
     if (url.pathname === '/cancel-state' && request.method === 'POST') return cancellationState(request, env);
     if (url.pathname === '/webhook' && request.method === 'POST') return webhook(request, env);
 
@@ -46,9 +49,11 @@ export default {
     if (url.pathname.startsWith('/started/')) return started(request, url, env);
     if (url.pathname.startsWith('/scope/')) return scope(request, url, env);
     if (url.pathname.startsWith('/watch/')) return watch(url, env, request);
-    if (url.pathname.startsWith('/v/')) return view(url, env);
-    if (url.pathname.startsWith('/r/')) return run(url, env);
+    if (url.pathname.startsWith('/v/')) return view(url, env, request);
+    if (/^\/r\/[^/]+\/state$/.test(url.pathname)) return state(url, env, request);
+    if (url.pathname.startsWith('/r/')) return run(url, env, request);
     if (url.pathname.startsWith('/rerun/') && request.method === 'POST') return rerun(url, request, env);
+    if (url.pathname.startsWith('/cancel/') && request.method === 'POST') return cancel(url, request, env);
     if (url.pathname.startsWith('/reconcile/') && request.method === 'POST') {
       const sha = url.pathname.slice('/reconcile/'.length);
       const exp = Number(url.searchParams.get('exp') ?? 0);
@@ -57,8 +62,8 @@ export default {
       return json({ changes: await reconcile(env, sha, url.searchParams.get('apply') === 'true') });
     }
     if (url.pathname === '/prune' && request.method === 'POST') return pruned(url, env);
-    if (url.pathname.startsWith('/log/')) return logRoute(url, env);
-    if (url.pathname.startsWith('/a/')) return archive(url, env);
+    if (url.pathname.startsWith('/log/')) return logRoute(url, env, request);
+    if (url.pathname.startsWith('/a/')) return archive(url, env, request);
 
     return text('not found', 404);
   },
@@ -186,6 +191,7 @@ async function webhook(request: Request, env: Env): Promise<Response> {
     await cancelStale(env, body.installation?.id, specs, body.repository.full_name, previous);
   }
   await env.KV.put(`head:${pr.number}`, pr.head.sha, { expirationTtl: 7 * 86_400 });
+  await rememberPr(env, pr.number, { title: pr.title, headRef: pr.head?.ref, author: pr.user?.login });
 
   const generation = ['reopened', 'labeled'].includes(body.action) ? `${body.action}:${request.headers.get('x-github-delivery') ?? pr.updated_at ?? current.updated_at}` : undefined;
   const number: number = pr.number;
@@ -301,137 +307,39 @@ async function scope(request: Request, url: URL, env: Env): Promise<Response> {
 }
 
 async function watch(url: URL, env: Env, request: Request): Promise<Response> {
-  const key = await signed(url, env);
+  const key = await signed(request, url, env);
   if (!key) return text('bad signature or expired', 403);
 
   // Forwarded as-is: rebuilding the Request drops the URL's `from` and can break the upgrade.
   return env.ROOMS.get(env.ROOMS.idFromName(key)).fetch(request);
 }
 
-async function view(url: URL, env: Env): Promise<Response> {
-  const key = await signed(url, env);
-  if (!key) return text('bad signature or expired', 410);
-  return viewer(key, url.search);
+async function view(url: URL, env: Env, request: Request): Promise<Response> {
+  const key = await signed(request, url, env);
+  if (!key) return expiredPage();
+  const target = await runLink(key, env.RELAY_SECRET);
+  return target ? Response.redirect(new URL(target, url).toString(), 302) : text('not a job log', 404);
 }
 
-async function run(url: URL, env: Env): Promise<Response> {
+async function state(url: URL, env: Env, request: Request): Promise<Response> {
+  const sha = url.pathname.split('/')[2];
+  if (!(await readAllowed(request, url, env, `run/${sha}`))) return text('bad signature or expired', 403);
+  return new Response(JSON.stringify(await runState(sha, env)), {
+    headers: { 'cache-control': 'no-store', 'content-type': 'application/json', 'x-robots-tag': 'noindex' },
+  });
+}
+
+async function run(url: URL, env: Env, request: Request): Promise<Response> {
   // `/r/<sha>` rather than a log key: one page shows every job of that commit.
   const sha = url.pathname.slice(3);
-  const exp = Number(url.searchParams.get('exp') ?? 0);
-  const ok = await timingSafeEqual(await logSignature(`run/${sha}`, exp, env.RELAY_SECRET), url.searchParams.get('sig') ?? '');
-  if (!sha || !ok) return text('bad signature or expired', 410);
-  if (exp && Date.now() / 1000 > exp) return text('bad signature or expired', 410);
-  return runView(sha, url.search, env);
+  if (!/^[0-9a-f]{7,40}$/i.test(sha) || !(await readAllowed(request, url, env, `run/${sha}`))) return expiredPage();
+  return runPage(sha, url.search, env.PRIVATE_REPO);
 }
 
-/**
- * Reruns a commit's jobs: `mode=failed` only the ones that concluded failure, otherwise all.
- * Old archives stay; the run page shows the newest attempt per job.
- */
-const B64URL = /[-_]/g;
-
-function b64urlBytes(value: string): Uint8Array {
-  const padded = value.replace(B64URL, (c) => (c === '-' ? '+' : '/'));
-  return Uint8Array.from(atob(padded + '='.repeat((4 - (padded.length % 4)) % 4)), (c) => c.charCodeAt(0));
-}
-
-/** Access public keys, cached: they rotate rarely and a fetch per request would be wasteful. */
-async function accessKeys(env: Env): Promise<JsonWebKey[]> {
-  const cached = await env.KV.get('access:keys');
-  if (cached) return JSON.parse(cached) as JsonWebKey[];
-
-  const response = await fetch(`https://${env.ACCESS_TEAM_DOMAIN}/cdn-cgi/access/certs`);
-  if (!response.ok) return [];
-
-  const { keys } = (await response.json()) as { keys: JsonWebKey[] };
-  await env.KV.put('access:keys', JSON.stringify(keys), { expirationTtl: 3600 });
-  return keys;
-}
-
-/**
- * True when the request carries an Access JWT this app issued. Only ever a second way in: the
- * signature path stays, so a script without a browser session still works.
- */
-async function verifyAccess(request: Request, env: Env): Promise<boolean> {
-  const jwt = request.headers.get('cf-access-jwt-assertion');
-  if (!jwt || !env.ACCESS_AUD) return false;
-
-  const [head, body, signature] = jwt.split('.');
-  if (!head || !body || !signature) return false;
-
-  try {
-    const claims = JSON.parse(new TextDecoder().decode(b64urlBytes(body))) as { aud?: string[] | string; exp?: number };
-    const audience = Array.isArray(claims.aud) ? claims.aud : [claims.aud ?? ''];
-    if (!audience.includes(env.ACCESS_AUD)) return false;
-    if (claims.exp && Date.now() / 1000 > claims.exp) return false;
-
-    const header = JSON.parse(new TextDecoder().decode(b64urlBytes(head))) as { kid?: string };
-    const jwk = (await accessKeys(env)).find((key) => (key as { kid?: string }).kid === header.kid);
-    if (!jwk) return false;
-
-    const key = await crypto.subtle.importKey('jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
-    return await crypto.subtle.verify(
-      'RSASSA-PKCS1-v1_5',
-      key,
-      b64urlBytes(signature),
-      new TextEncoder().encode(`${head}.${body}`),
-    );
-  } catch {
-    return false;
-  }
-}
-
-async function rerun(url: URL, request: Request, env: Env): Promise<Response> {
-  const sha = url.pathname.slice('/rerun/'.length);
-  const exp = Number(url.searchParams.get('exp') ?? 0);
-  const sig = url.searchParams.get('sig') ?? '';
-
-  // Either a link signature, or whoever Access let through. The signature expires with the link; a
-  // signed-in teammate does not, so an old timeout stays re-runnable tomorrow.
-  const viaSignature = Boolean(sha) && (!exp || Date.now() / 1000 <= exp) &&
-    timingSafeEqual(await logSignature(`run/${sha}`, exp, env.RELAY_SECRET), sig);
-  if (!sha) return text('no sha', 400);
-  if (!viaSignature && !(await verifyAccess(request, env))) return text('bad signature or not signed in', 403);
-
-  const failed = url.searchParams.get('mode') === 'failed';
-  const installation = Number((await env.KV.get('installation')) ?? 0);
-  if (!installation) return text('no installation record; push once to record it', 409);
-
-  const targets: JobSpec[] = [];
-  for (const spec of await jobSpecs(env)) {
-    if (failed && (await env.KV.get(`result:${sha}:${spec.id}`)) !== 'failure') continue;
-    targets.push(spec);
-  }
-  if (!targets.length) return json({ started: 0 });
-
-  // A rerun has no payload: recover the PR so the build still knows what to diff against, otherwise
-  // the size gate has an empty base and fails on `origin/...HEAD`.
-  const pull = await pullFor(env.PRIVATE_REPO, sha, await installToken(env, env.PRIVATE_REPO, { pull_requests: 'read' }, installation)).catch(() => null);
-  const run = {
-    sha,
-    pr: pull?.number ?? null,
-    base: pull?.base ?? null,
-    baseSha: pull?.baseSha ?? null,
-    headRef: pull?.headRef ?? null,
-    installationId: installation,
-  };
-
-  for (const spec of targets) {
-    const oldKey = await env.KV.get(`runkey:${sha}:${spec.id}`);
-    if (oldKey) await cancelAttempt(env, oldKey);
-    await startJob(env, installation, spec, run, true);
-  }
-
-  return json({ started: targets.length });
-}
-
-async function logRoute(url: URL, env: Env): Promise<Response> {
+async function logRoute(url: URL, env: Env, request: Request): Promise<Response> {
   // `/log/<sha>` and `/log/<sha>/<job>` reuse the run signature: same link, one path deeper.
   const [, , sha, job] = url.pathname.split('/');
-  const exp = Number(url.searchParams.get('exp') ?? 0);
-  const ok = sha && exp && Date.now() / 1000 <= exp &&
-    timingSafeEqual(await logSignature(`run/${sha}`, exp, env.RELAY_SECRET), url.searchParams.get('sig') ?? '');
-  if (!ok) return text('bad signature or expired', 403);
+  if (!sha || !(await readAllowed(request, url, env, `run/${sha}`))) return text('bad signature or expired', 403);
 
   const signed = url.search.replace(/^\?/, '');
   if (job) return logFeed(sha, job, Number(url.searchParams.get('tail')) || null, env);
@@ -445,8 +353,8 @@ async function pruned(url: URL, env: Env): Promise<Response> {
   return prune(env);
 }
 
-async function archive(url: URL, env: Env): Promise<Response> {
-  const key = await signed(url, env);
+async function archive(url: URL, env: Env, request: Request): Promise<Response> {
+  const key = await signed(request, url, env);
   if (!key) return text('bad signature or expired', 410);
 
   const object = await env.LOGS.get(key);
@@ -457,7 +365,7 @@ async function archive(url: URL, env: Env): Promise<Response> {
       'cache-control': 'private, max-age=3600',
       'content-type': 'application/gzip',
       'x-robots-tag': 'noindex',
-      'content-disposition': `attachment; filename="${key.split('/').pop()}.log.gz"`,
+      'content-disposition': `attachment; filename="${key.startsWith('builds/') ? `dist-${key.split('/')[1].slice(0, 8)}.tgz` : `${key.split('/').pop()}.log.gz`}"`,
     },
   });
 }

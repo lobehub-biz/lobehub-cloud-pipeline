@@ -5,7 +5,7 @@ set -uo pipefail
 
 SHARD="${1:?shard required}"
 scope=$(bash "$GITHUB_WORKSPACE/.ci/wait-scope.sh")
-[ "$(printf '%s' "$scope" | jq -r '."skip-tests"')" = true ] && { echo "scope says skip"; exit 0; }
+[ "$(printf '%s' "$scope" | jq -r '."skip-tests"')" = true ] && { echo "scope says skip"; [ -n "${CI_SKIPPED:-}" ] && : > "$CI_SKIPPED"; exit 0; }
 
 bun i
 
