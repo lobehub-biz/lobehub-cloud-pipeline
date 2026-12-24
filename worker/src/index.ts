@@ -320,13 +320,6 @@ async function safe(run: () => Promise<unknown>) {
  */
 const board = (env: Env) => env.BOARD.get(env.BOARD.idFromName('pools'));
 
-/** Occupancy lives in the board: KV listings are a snapshot that lags behind a write. */
-async function inFlight(env: Env, pool: string): Promise<number> {
-  const response = await board(env).fetch('https://board/count');
-  const { counts } = (await response.json()) as { counts: Record<string, number> };
-  return counts[pool] ?? 0;
-}
-
 async function markLive(env: Env, pool: string, sha: string, job: string) {
   await board(env).fetch(`https://board/take?key=${sha}:${job}&pool=${pool}`);
 }
@@ -369,20 +362,6 @@ async function recordOutcome(env: Env, pool: string, result: string) {
  * ranked pool is returned even when everything looks sick, so a bad minute never stops a build.
  */
 /** Ranked, best first. The callers try them in order, so a dead pool costs one attempt, not the job. */
-/** Ranked pools without claiming one; kept for callers that only need the order. */
-export async function pickPool(env: Env): Promise<Pool[]> {
-  const scored = await Promise.all(
-    pools(env).map(async (pool) => {
-      const [{ fails }, busy] = await Promise.all([health(env, pool.id), inFlight(env, pool.id)]);
-      return { pool, busy, full: pool.max !== undefined && busy >= pool.max, score: pool.weight - fails * 40 - busy * 20 };
-    }),
-  );
-
-  // Full pools go last rather than out: a burst must still land somewhere, but not eight jobs on one
-  // runner. The weight only decides between pools that can take more.
-  return scored.sort((a, b) => Number(a.full) - Number(b.full) || b.score - a.score).map((entry) => entry.pool);
-}
-
 type Run = { sha: string; pr: number | null; base: string | null; baseSha: string | null; headRef: string | null; installationId: number | undefined };
 
 /**
