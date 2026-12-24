@@ -18,19 +18,32 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Scope pipeline checks
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: node .ci/check-scope.cjs
       - uses: oven-sh/setup-bun@v2
+        if: steps.scope.outputs.run == 'true'
         with:
           bun-version: 1.4.3
       - name: Install pipeline dependencies
+        if: steps.scope.outputs.run == 'true'
         run: bun install --frozen-lockfile
       - name: Check executor types and behavior
+        if: steps.scope.outputs.run == 'true'
         run: |
           bun run check
           bun run test
       - name: Install worker dependencies
+        if: steps.scope.outputs.run == 'true'
         working-directory: worker
         run: bun install
       - name: Check worker types and behavior
+        if: steps.scope.outputs.run == 'true'
         working-directory: worker
         run: |
           bun run types

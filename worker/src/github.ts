@@ -70,7 +70,7 @@ export async function installToken(
 
 export interface CheckInput {
   externalId?: string;
-  conclusion?: 'success' | 'failure' | 'cancelled';
+  conclusion?: 'success' | 'failure' | 'cancelled' | 'skipped';
   status?: 'in_progress' | 'completed';
   detailsUrl?: string;
   summary: string;
@@ -221,14 +221,14 @@ export async function addLabel(env: Env, token: string, issue: number, label: st
  * Dispatches a job, retrying once. A dropped dispatch is invisible otherwise: the check exists, no
  * run ever does, and only the watchdog notices eighty minutes later.
  */
-export async function dispatch(env: Env, repo: string, token: string, payload: Record<string, unknown>) {
+export async function dispatch(env: Env, repo: string, token: string, payload: Record<string, unknown>, eventType = 'build') {
   let last = '';
 
   for (let attempt = 0; attempt < 2; attempt++) {
     const response = await fetch(`${API}/repos/${repo}/dispatches`, {
       method: 'POST',
       headers: { ...HEADERS, authorization: `Bearer ${token}` },
-      body: JSON.stringify({ event_type: 'build', client_payload: payload }),
+      body: JSON.stringify({ event_type: eventType, client_payload: payload }),
     });
     if (response.ok) return;
 

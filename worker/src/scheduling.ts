@@ -3,7 +3,7 @@ import { pools, PROBE_SECONDS, RUN_DEADLINE_SECONDS, type Env, type JobSpec, typ
 import { closeCheck, createCheckRetrying, dispatch, installToken } from './github';
 import { reconcile } from './reconcile';
 
-export type Run = { sha: string; pr: number | null; base: string | null; baseSha: string | null; headRef: string | null; installationId?: number };
+export type Run = { sha: string; pr: number | null; base: string | null; baseSha: string | null; headRef: string | null; installationId?: number; generation?: string };
 export type Attempt = Run & {
   key: string; job: string; name: string; repo: string; checkId: number; pool?: string;
   script?: string; args?: string; timeout?: number; tried: string[]; createdAt: number;
@@ -59,11 +59,16 @@ function message(attempt: Attempt, kind?: WatchdogMessage['kind']): WatchdogMess
 /** Opens exactly one named check; all attempts, including timeouts, update its id using the App. */
 export async function startJob(env: Env, installationId: number | undefined, spec: JobSpec, run: Run, force = false) {
   if (run.pr) {
+    if ((await boardCall(env, 'pr-status', '', { pr: String(run.pr) })).closed) return;
     const head = await env.KV.get(`head:${run.pr}`);
     if (head && head !== run.sha) return;
   }
+  if (run.generation) {
+    const previous = await boardCall(env, 'status', '', { slot: `${run.sha}:${spec.id}` });
+    if (previous.current && previous.generation !== run.generation) await cancelAttempt(env, previous.current);
+  }
   let key = `logs/${spec.id}/${run.sha}-${Date.now()}-${crypto.randomUUID()}`;
-  const registration = await boardCall(env, 'register', key, { slot: `${run.sha}:${spec.id}`, force: String(force) });
+  const registration = await boardCall(env, 'register', key, { slot: `${run.sha}:${spec.id}`, force: String(force), ...(run.generation ? { generation: run.generation } : {}) });
   if (!registration.accepted) {
     const raw = await env.KV.get(storeKey(registration.key));
     if (raw) {
@@ -95,7 +100,11 @@ export async function startJob(env: Env, installationId: number | undefined, spe
 }
 
 async function sendAttempt(env: Env, attempt: Attempt) {
-  const { pool: poolId } = await boardCall(env, 'take', attempt.key, { exclude: attempt.tried, slot: `${attempt.sha}:${attempt.job}` });
+  if (attempt.pr && (await boardCall(env, 'pr-status', '', { pr: String(attempt.pr) })).closed) {
+    await cancelAttempt(env, attempt.key);
+    return;
+  }
+  const { pool: poolId } = await boardCall(env, 'take', attempt.key, { exclude: attempt.tried, slot: `${attempt.sha}:${attempt.job}`, ...(attempt.pr ? { pr: String(attempt.pr) } : {}) });
   if (!poolId) {
     // Capacity is a queue, not permission to violate a limit. A bounded deadline still owns it.
     await save(env, attempt);
@@ -149,8 +158,8 @@ async function nextAttempt(env: Env, previous: Attempt) {
   await sendAttempt(env, attempt);
 }
 
-async function terminal(env: Env, attempt: Attempt, result: 'success' | 'failure' | 'cancelled', summary?: string) {
-  const settled = await boardCall(env, 'settle', attempt.key, { slot: `${attempt.sha}:${attempt.job}`, outcome: result });
+async function terminal(env: Env, attempt: Attempt, result: 'success' | 'failure' | 'cancelled', summary?: string, closedVersion?: number) {
+  const settled = await boardCall(env, 'settle', attempt.key, { slot: `${attempt.sha}:${attempt.job}`, outcome: result, ...(closedVersion === undefined ? {} : { closedVersion: String(closedVersion), pr: String(attempt.pr) }) });
   if (!settled.accepted) return;
   result = settled.result;
   attempt.result = result;
@@ -166,6 +175,9 @@ async function terminal(env: Env, attempt: Attempt, result: 'success' | 'failure
 export async function handleWatchdog(env: Env, body: WatchdogMessage) {
   const raw = await env.KV.get(storeKey(body.key));
   if (!raw) {
+    const generation = await boardCall(env, 'status', body.key, { slot: `${body.sha}:${body.job}` });
+    if (generation.current && generation.current !== body.key) return;
+    if (body.pr && (await boardCall(env, 'pr-status', '', { pr: String(body.pr) })).closed) return;
     // Repair old App checks from an already-reported terminal result, never infer success from age.
     if ((await env.KV.get(`runkey:${body.sha}:${body.job}`)) === body.key) {
       const result = await env.KV.get(`result:${body.sha}:${body.job}`);
@@ -182,6 +194,10 @@ export async function handleWatchdog(env: Env, body: WatchdogMessage) {
     return;
   }
   const attempt: Attempt = JSON.parse(raw);
+  if (body.pr && (await boardCall(env, 'pr-status', '', { pr: String(body.pr) })).closed) {
+    await cancelAttempt(env, body.key);
+    return;
+  }
   const status = await boardCall(env, 'status', body.key, { slot: `${body.sha}:${body.job}` });
   if (status.current !== body.key) return;
   if ((await env.KV.get(`runkey:${body.sha}:${body.job}`)) !== body.key) {
@@ -238,6 +254,7 @@ async function readAttempt(request: Request, url: URL, prefix: string, env: Env)
 export async function started(request: Request, url: URL, env: Env) {
   const attempt = await readAttempt(request, url, '/started/', env);
   if (!attempt) return legacyReport(request, url, env, 'started');
+  if (attempt.pr && (await boardCall(env, 'pr-status', '', { pr: String(attempt.pr) })).closed) return new Response('PR is closed', { status: 409 });
   const owner = url.searchParams.get('run') ?? '';
   if (!owner) return new Response('run identity required', { status: 400 });
   const { accepted } = await boardCall(env, 'start', attempt.key, { owner, pool: attempt.pool! });
@@ -264,16 +281,16 @@ export async function done(request: Request, url: URL, env: Env) {
   return new Response('ok');
 }
 
-export async function cancelAttempt(env: Env, key: string) {
+export async function cancelAttempt(env: Env, key: string, closedVersion?: number) {
   const raw = await env.KV.get(storeKey(key));
   if (!raw) return false;
   const attempt: Attempt = JSON.parse(raw);
   if ((await env.KV.get(`done:${attempt.sha}:${attempt.job}`)) === key) return true;
   if (attempt.finishedAt && ['success', 'failure', 'cancelled'].includes(attempt.result ?? '')) {
-    await terminal(env, attempt, attempt.result as 'success' | 'failure' | 'cancelled');
+    await terminal(env, attempt, attempt.result as 'success' | 'failure' | 'cancelled', undefined, closedVersion);
     return true;
   }
-  await terminal(env, attempt, 'cancelled', 'Superseded by a newer commit or an explicit retry.');
+  await terminal(env, attempt, 'cancelled', 'Superseded by a newer commit or an explicit retry.', closedVersion);
   return true;
 }
 

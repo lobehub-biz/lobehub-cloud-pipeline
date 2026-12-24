@@ -1,0 +1,32 @@
+name: Cancel closed PR CI
+
+on:
+  pull_request_target:
+    types: [closed]
+  repository_dispatch:
+    types: [cancel-pr]
+
+permissions:
+  contents: read
+  actions: write
+  pull-requests: read
+
+jobs:
+  cancel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # Trusted orchestration from main only; the closing PR is never checked out.
+      - uses: actions/checkout@v4
+        with:
+          repository: lobehub-biz/lobehub-cloud-pipeline
+          ref: main
+          persist-credentials: false
+      - name: Cancel only this PR's runs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          VIEWER_BASE: ${{ vars.VIEWER_BASE }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          RELAY_SECRET: ${{ secrets.RELAY_SECRET }}
+        run: node .ci/cancel-pr.cjs

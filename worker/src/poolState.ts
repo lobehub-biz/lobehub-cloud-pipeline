@@ -3,8 +3,8 @@ import type { Pool } from './env';
 // Long enough for checkout + the workflow's 45 minute limit. Terminal paths release early.
 export const LEASE_MS = 60 * 60 * 1000;
 const CIRCUIT_MS = 5 * 60 * 1000;
-export type Lease = { key: string; pool: string; until: number; started?: boolean; owner?: string; slot?: string };
-export type PoolState = { results: Record<string, { result: string; until: number }>; slots: Record<string, { key: string; until: number; lockUntil?: number; ready?: boolean }>; leases: Lease[]; failures: Record<string, { count: number; until: number }>; closed: Record<string, { until: number; owner?: string; outcome?: string }> };
+export type Lease = { key: string; pool: string; until: number; started?: boolean; owner?: string; slot?: string; pr?: number };
+export type PoolState = { results: Record<string, { result: string; until: number }>; slots: Record<string, { key: string; until: number; lockUntil?: number; ready?: boolean; generation?: string }>; leases: Lease[]; failures: Record<string, { count: number; until: number }>; closed: Record<string, { until: number; owner?: string; outcome?: string }> };
 export const emptyState = (): PoolState => ({ results: {}, slots: {}, leases: [], failures: {}, closed: {} });
 
 /** Priority is a cost preference, not a share: paid capacity is used only after cheaper pools fill. */
@@ -18,7 +18,7 @@ export function rankPools(config: Pool[], state: PoolState, now: number, key?: s
 
 /** All operations run inside the board's storage transaction. An old attempt cannot release a new one. */
 export function transition(state: PoolState, config: Pool[], action: string, input: {
-  key: string; pool?: string; owner?: string; outcome?: string; exclude?: string[]; slot?: string; next?: string; force?: string;
+  key: string; pool?: string; owner?: string; outcome?: string; exclude?: string[]; slot?: string; next?: string; force?: string; pr?: number; generation?: string;
 }, now: number) {
   state.leases = state.leases.filter((lease) => lease.until > now);
   state.closed = Object.fromEntries(Object.entries(state.closed).filter(([, receipt]) => receipt.until > now));
@@ -27,17 +27,17 @@ export function transition(state: PoolState, config: Pool[], action: string, inp
   const slot = input.slot ? state.slots[input.slot] : undefined;
   if (action === 'register') {
     if (!input.slot) return { accepted: false };
-    if (slot && input.force !== 'true') {
+    if (slot && input.force !== 'true' && (!input.generation || slot.generation === input.generation)) {
       if (slot.ready || (slot.lockUntil ?? 0) > now) return { accepted: false, key: slot.key };
       slot.lockUntil = now + 60_000;
       return { accepted: true, key: slot.key };
     }
-    state.slots[input.slot] = { key: input.key, until: now + 7 * 86_400_000, lockUntil: now + 60_000 };
+    state.slots[input.slot] = { key: input.key, until: now + 7 * 86_400_000, lockUntil: now + 60_000, generation: input.generation };
     return { accepted: true, key: input.key };
   }
   if (action === 'activate' || action === 'advance') {
     if (!input.slot || slot?.key !== input.key) return { accepted: false };
-    state.slots[input.slot] = { key: input.next ?? input.key, until: now + 7 * 86_400_000, ready: true };
+    state.slots[input.slot] = { ...slot, key: input.next ?? input.key, until: now + 7 * 86_400_000, ready: true };
     return { accepted: true };
   }
   if (action === 'settle') {
@@ -48,13 +48,13 @@ export function transition(state: PoolState, config: Pool[], action: string, inp
   const existing = state.leases.find((lease) => lease.key === input.key);
   const ranked = rankPools(config, state, now, input.key).filter((pool) => !input.exclude?.includes(pool.id));
   if (action === 'rank') return { pools: ranked.map((pool) => pool.id) };
-  if (action === 'status') return { lease: existing ?? null, closed: state.closed[input.key] ?? null, current: slot?.key ?? null, result: state.results[input.key]?.result ?? null };
+  if (action === 'status') return { lease: existing ?? null, closed: state.closed[input.key] ?? null, current: slot?.key ?? null, result: state.results[input.key]?.result ?? null, generation: slot?.generation };
   if (action === 'take') {
     if ((input.slot && slot?.key !== input.key) || state.closed[input.key]) return { pool: null, pools: [] };
     if (existing) return { pool: existing.pool, pools: [existing.pool] };
     const pick = input.pool ? ranked.find((pool) => pool.id === input.pool) : ranked[0];
     if (!pick) return { pool: null, pools: [] };
-    state.leases.push({ key: input.key, pool: pick.id, until: now + LEASE_MS, slot: input.slot });
+    state.leases.push({ key: input.key, pool: pick.id, until: now + LEASE_MS, slot: input.slot, pr: input.pr });
     return { pool: pick.id, pools: ranked.map((pool) => pool.id) };
   }
   if (!existing || (input.pool && existing.pool !== input.pool)) return { accepted: false };

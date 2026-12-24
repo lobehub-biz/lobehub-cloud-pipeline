@@ -8,7 +8,7 @@ export async function reconcile(env: Env, sha: string, apply = false, override?:
   const headers = { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'user-agent': 'lobehub-cloud-relay', 'content-type': 'application/json' };
   const response = await fetch(`https://api.github.com/repos/${env.PRIVATE_REPO}/commits/${sha}/check-runs?per_page=100`, { headers });
   if (!response.ok) throw new Error(`reconciliation lookup failed (${response.status})`);
-  const { check_runs: checks } = await response.json() as { check_runs: { id: number; name: string; status: string; app: { slug: string }; details_url?: string }[] };
+  const { check_runs: checks } = await response.json() as { check_runs: { id: number; name: string; status: string; external_id?: string; app: { slug: string }; details_url?: string }[] };
   const changes: { job: string; checkId: number; result: string; key: string; applied: boolean }[] = [];
   for (const spec of await jobSpecs(env)) {
     const key = await env.KV.get(`runkey:${sha}:${spec.id}`);
@@ -18,7 +18,7 @@ export async function reconcile(env: Env, sha: string, apply = false, override?:
     // A new-format attempt has its exact check id; its own lifecycle owns recovery.
     if (await env.KV.get(`attempt:${key}`)) continue;
     const name = spec.name ?? `relay / ${spec.id}`;
-    const check = checks.filter((check) => check.name === name && check.app.slug === 'lobehub-cloud-build-relay'
+    const check = checks.filter((check) => check.name === name && !check.external_id && check.app.slug === 'lobehub-cloud-build-relay'
       && check.details_url?.includes(`/r/${sha}`)).sort((a, b) => b.id - a.id)[0];
     if (!check || check.status === 'completed') continue;
     if (apply) {

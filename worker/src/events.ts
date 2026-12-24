@@ -13,6 +13,7 @@ export function startsRun(event: string | null, body: Record<string, any>, repo:
   if (!pr) return false;
   if (!['opened', 'synchronize', 'reopened', 'ready_for_review', 'labeled'].includes(body.action)) return false;
   if (pr.base?.ref !== 'main') return false;
+  if (body.action === 'labeled' && body.label?.name !== LABEL) return false;
 
   // The label is a "run it now" switch, not an approval: nothing here is untrusted on a
   // private repository. Drafts are the only thing held back, until they are marked ready.

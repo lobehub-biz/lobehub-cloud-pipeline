@@ -50,6 +50,13 @@ if printf '%s\n' "$files" | grep -Evq '^(lobehub|AGENTS\.md|\.agents/skills/[^/]
   exit 0
 fi
 
+if ! printf '%s\n' "$files" | grep -qx lobehub; then
+  skip=true
+  publish
+  echo "instruction-only PR; no gitlink moved"
+  exit 0
+fi
+
 skip=true
 if [ "$HEAD_REF" = chore/sync-canary ]; then
   echo "shared sync PR: tested by the sync workflow, not here"

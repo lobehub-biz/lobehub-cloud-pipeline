@@ -23,5 +23,9 @@ gate "Channel Package Boundary" bun run check:channel-boundary
 gate "Skill links" bun run .agents/scripts/skill-inventory.mts --check
 gate "AGENTS.md is generated" bun run .agents/scripts/agents-md.mts --check
 gate "Agent file paths" bun run .agents/scripts/agent-file-paths.mts
+# Present after the paired Cloud PR lands; exercises the actual native scope shell.
+if [ -f .agents/scripts/pr-scope.test.ts ]; then
+  gate "PR Scope policy" bunx vitest run --silent='passed-only' .agents/scripts/pr-scope.test.ts
+fi
 
 exit $rc

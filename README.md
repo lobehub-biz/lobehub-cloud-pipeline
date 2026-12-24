@@ -204,3 +204,30 @@ wrangler kv key put --binding=KV --remote jobs '[
 4. Verify a real PR in each pool: one owner per attempt, the pinned named check closes, and a
    rejected/superseded execution cannot replace its result. Unit tests and packaging are separate
    evidence; do not describe an un-deployed branch as having repaired existing production checks.
+
+## Closed PRs and dispatch scope
+
+Cloud PR file lists are read before any runner is dispatched. Documentation, instructions and
+non-test workflow configuration skip application builds, bundle gates and test shards/packages;
+unchanged submodules skip their check too. Required checks receive explicit `skipped` conclusions.
+Structural and scope checks remain. Unknown paths, failed/incomplete API reads, renamed runtime
+sources and changes to the test workflow fail open. The manual `ci:build` label runs the full plan;
+ordinary label changes do not trigger new builds.
+
+A merged/closed PR sets a transactional barrier before queued starts or new execution claims.
+Only its still-running checks/leases are cancelled. Both repositories carry `cancel-closed-pr.yml`:
+a native closed event cancels that repository's PR workflows, and a signed `cancel-pr` dispatch
+cancels relay runs in each pool repository using that repository's own Actions token. The App
+retains its existing permissions. Push/scheduled/release jobs, other PRs and the cancellation
+workflow itself are excluded. A second sweep catches delayed Actions run visibility.
+
+Each cancel execution rechecks that the source PR remains in the same closed generation. A public
+pool asks the authenticated relay to verify the private source PR. Reopened PRs get a distinct,
+idempotent attempt generation, and an old close task cannot settle its new checks. Relay display
+names include source repository, PR, SHA and job so queued runs can be identified before execution.
+Historical anonymous relay runs cannot safely be inferred from time proximity.
+
+Deploy the pipeline workflow/script changes first, then the paired Cloud workflow changes, then
+the Worker. The cancellation workflows always check out trusted pipeline `main`, never PR code.
+Pipeline documentation-only PRs also skip dependency installation and tests while retaining a
+successful lightweight scope check.
