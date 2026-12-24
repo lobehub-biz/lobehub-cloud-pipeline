@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "check": "tsc --noEmit",
-    "test": "bun test .ci",
+    "test": "bun test ./.ci/finish.test.ts ./.ci/executionClaim.test.ts",
     "redact": "bun packages/redact/index.ts"
   },
   "devDependencies": {

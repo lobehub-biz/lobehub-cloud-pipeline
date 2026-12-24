@@ -65,7 +65,7 @@ export interface JobSpec {
   name?: string;
   /** Repo the job runs against, `owner/name`. */
   repo: string;
-  /** Minutes before the watchdog starts its countdown; 0 keeps the default. */
+  /** Legacy deadline hint in seconds; new attempts have a 47 minute bounded runtime. */
   timeout?: number;
   /** Free-form argument passed to the script (a shard, for instance). */
   args?: string;
@@ -108,8 +108,5 @@ export function pools(env: Env): Pool[] {
   }
 }
 
-export const WATCHDOG_SECONDS = 10 * 60;
-/** Extra waits granted while the dispatch's run is still queued or running. */
-export const WATCHDOG_RETRY_SECONDS = 5 * 60;
-export const WATCHDOG_TRIES = 1;
+export const RUN_DEADLINE_SECONDS = 47 * 60;
 export const VIEWER_TTL_SECONDS = 60 * 60;
