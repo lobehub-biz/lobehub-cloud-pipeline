@@ -168,7 +168,17 @@ jobs:
         run: |
           : > "$CI_DONE"
           sleep 3      # the pump polls every second and drains the tail before it exits
-          bun run "${{ github.workspace }}/.ci/finish.ts"
+          if command -v bun >/dev/null && [ -f "${{ github.workspace }}/.ci/finish.ts" ]; then
+            if bun run "${{ github.workspace }}/.ci/finish.ts"; then exit 0; fi
+          fi
+          # Checkout/setup or the reporter itself can fail before normal completion is available.
+          result=failure
+          [ "$JOB_STATUS" != cancelled ] || result=cancelled
+          curl --fail-with-body -sS --retry 2 --retry-all-errors --max-time 20 \
+            -X POST -H "x-ingest-sig: $(printf '%s' "$LOG_KEY" | openssl dgst -sha256 -hmac "$RELAY_SECRET" -hex | sed 's/^.* //')" \
+            -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" \
+            --get --data-urlencode "result=$result" --data-urlencode "run=$RUN_URL" \
+            "$VIEWER_BASE/done/$LOG_KEY"
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           RELAY_SECRET: ${{ secrets.RELAY_SECRET }}

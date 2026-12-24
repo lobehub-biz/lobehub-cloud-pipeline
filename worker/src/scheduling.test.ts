@@ -68,6 +68,67 @@ async function call(path: string, logKey = key(), params: Record<string, string>
   return (path === 'started' ? started : done)(req, url, env);
 }
 
+
+function ageDispatch(logKey: string, seconds: number) {
+  const attempt = JSON.parse(kv.get(`attempt:${logKey}`)!);
+  attempt.dispatchedAt = Date.now() - seconds * 1000;
+  kv.set(`attempt:${logKey}`, JSON.stringify(attempt));
+}
+
+test('three minutes of runner initialization keeps the same attempt claimable', async () => {
+  await startJob(env, 1, spec, run);
+  const initial = key();
+  ageDispatch(initial, 180);
+  await handleWatchdog(env, queue.find((item) => item.body.kind === 'probe').body);
+  expect(key()).toBe(initial);
+  expect(dispatches).toHaveLength(1);
+  expect((await call('started', initial, { run: 'slow-initializing-runner' })).status).toBe(200);
+  expect(state.failures.self).toBeUndefined();
+});
+
+test('an in-flight record from before dispatchedAt was introduced gets the same grace', async () => {
+  await startJob(env, 1, spec, run);
+  const initial = key();
+  const attempt = JSON.parse(kv.get(`attempt:${initial}`)!);
+  delete attempt.dispatchedAt;
+  attempt.createdAt = Date.now() - 180_000;
+  kv.set(`attempt:${initial}`, JSON.stringify(attempt));
+  await handleWatchdog(env, queue.find((item) => item.body.kind === 'probe').body);
+  expect(key()).toBe(initial);
+  expect(dispatches).toHaveLength(1);
+});
+
+test('unclaimed work migrates at the five minute boundary, not before', async () => {
+  await startJob(env, 1, spec, run);
+  const initial = key();
+  const probe = queue.find((item) => item.body.kind === 'probe').body;
+  ageDispatch(initial, 299);
+  await handleWatchdog(env, probe);
+  expect(key()).toBe(initial);
+  ageDispatch(initial, 300);
+  await handleWatchdog(env, probe);
+  expect(key()).not.toBe(initial);
+  expect(dispatches).toHaveLength(2);
+  expect((await call('started', initial, { run: 'late-runner' })).status).toBe(409);
+});
+
+test('time waiting for pool capacity does not consume runner initialization grace', async () => {
+  await startJob(env, 1, spec, run);
+  await startJob(env, 1, { ...spec, id: 'occupant' }, run);
+  await startJob(env, 1, { ...spec, id: 'queued' }, run);
+  const queuedKey = kv.get('runkey:abc123:queued')!;
+  const attempt = JSON.parse(kv.get(`attempt:${queuedKey}`)!);
+  attempt.createdAt = Date.now() - 10 * 60_000;
+  kv.set(`attempt:${queuedKey}`, JSON.stringify(attempt));
+  await cancelAttempt(env, key());
+  const probe = queue.find((item) => item.body.kind === 'probe' && item.body.key === queuedKey).body;
+  await handleWatchdog(env, probe);
+  await handleWatchdog(env, probe);
+  expect(kv.get('runkey:abc123:queued')).toBe(queuedKey);
+  expect(dispatches).toHaveLength(3);
+  expect(JSON.parse(kv.get(`attempt:${queuedKey}`)!).dispatchedAt).toBeGreaterThan(attempt.createdAt + 9 * 60_000);
+});
+
 describe('relay lifecycle', () => {
   test('a terminal result is immutable when cancellation races a late completion', async () => {
     await startJob(env, 1, spec, run);
@@ -105,6 +166,7 @@ describe('relay lifecycle', () => {
   });
   test('a migrated attempt can be cancelled and rejects a late owner result', async () => {
     await startJob(env, 1, spec, run);
+    ageDispatch(key(), 300);
     await handleWatchdog(env, queue.find((item) => item.body.kind === 'probe').body);
     const migrated = key();
     expect(JSON.parse(kv.get(`attempt:${migrated}`)!).finishedAt).toBeUndefined();
@@ -116,6 +178,7 @@ describe('relay lifecycle', () => {
   });
   test('a failed KV pointer write during migration is repaired by a pre-existing recovery message', async () => {
     await startJob(env, 1, spec, run);
+    ageDispatch(key(), 300);
     const old = key();
     const put = env.KV.put;
     let fail = true;
@@ -163,6 +226,7 @@ describe('relay lifecycle', () => {
   });
   test('a queued job migrates once and stale messages or workflow results cannot affect its replacement', async () => {
     await startJob(env, 1, spec, run);
+    ageDispatch(key(), 300);
     const old = key();
     const probe = queue.find((item) => item.body.kind === 'probe').body;
     await handleWatchdog(env, probe);

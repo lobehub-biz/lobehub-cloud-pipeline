@@ -49,8 +49,10 @@ export interface WatchdogMessage {
   timeout?: number;
 }
 
-/** How long a dispatched job may sit without a `started` marker before it is moved to another pool. */
+/** How often the watchdog checks capacity and runner readiness. */
 export const PROBE_SECONDS = 60;
+/** Allow runner/container setup before treating an unclaimed dispatch as unavailable. */
+export const STARTUP_GRACE_SECONDS = 5 * 60;
 
 /** How long after a push the checks must exist. A dropped event leaves none, and nothing retries it. */
 export const ENSURE_SECONDS = 180;
