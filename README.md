@@ -59,7 +59,9 @@ The run page (`/r/<sha>`) has "retry failed" and "retry all". Two ways in: the l
 Cloudflare Access session in front of the worker. The signature outlives the log link by a week so an
 overnight timeout is still re-runnable; a signed-in teammate needs no signature at all.
 
-A dispatch that nobody picks up is probed after one minute and moved to an untried healthy pool.
+A dispatch is probed every minute. Runner and service-container initialization get a five-minute
+grace period from dispatch before unclaimed work moves to an untried healthy pool. Waiting for
+pool capacity does not consume this initialization window.
 Each attempt gets a new key. The executor claims that key in its first step, before checkout;
 the board atomically decides between a claim and migration. A superseded or duplicate execution
 is rejected before it can run PR code. This works across repositories: GitHub concurrency alone
@@ -70,6 +72,10 @@ The executor archives its output and reports to the relay. The relay App updates
 id it created**, and writes `done` only after GitHub acknowledges. A reporting outage remains
 retryable. Terminal results are atomically settled in the board so late success cannot overwrite
 cancellation. Probes and deadlines for older keys cannot affect newer attempts.
+
+A claimed execution that fails checkout or runtime setup still reports its failure or cancellation
+through the shell fallback in the Report step. That path needs neither Bun nor the trusted
+checkout and uses the same signed owner-bound completion endpoint as the normal reporter.
 
 A push to a pull request supersedes the commit before it: the workflow's `concurrency` group keeps
 one run per stage and PR, and the relay closes the previous commit's checks as `cancelled` in the

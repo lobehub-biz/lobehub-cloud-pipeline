@@ -1,5 +1,5 @@
 import { dispatchSignature, hmac, logSignature, timingSafeEqual } from './crypto';
-import { pools, PROBE_SECONDS, RUN_DEADLINE_SECONDS, type Env, type JobSpec, type WatchdogMessage } from './env';
+import { pools, PROBE_SECONDS, RUN_DEADLINE_SECONDS, STARTUP_GRACE_SECONDS, type Env, type JobSpec, type WatchdogMessage } from './env';
 import { closeCheck, createCheckRetrying, dispatch, installToken } from './github';
 import { reconcile } from './reconcile';
 
@@ -7,7 +7,7 @@ export type Run = { sha: string; pr: number | null; base: string | null; baseSha
 export type Attempt = Run & {
   key: string; job: string; name: string; repo: string; checkId: number; pool?: string;
   script?: string; args?: string; timeout?: number; tried: string[]; createdAt: number;
-  runUrl?: string; runner?: string; startedAt?: number; finishedAt?: number; result?: string;
+  runUrl?: string; runner?: string; dispatchedAt?: number; startedAt?: number; finishedAt?: number; result?: string;
 };
 const TTL = 7 * 86_400;
 const checkName = (spec: JobSpec) => spec.name ?? `relay / ${spec.id}`;
@@ -114,10 +114,11 @@ async function sendAttempt(env: Env, attempt: Attempt) {
   const pool = pools(env).find((candidate) => candidate.id === poolId)!;
   attempt.pool = pool.id;
   attempt.tried = [...attempt.tried, pool.id];
+  attempt.dispatchedAt = Date.now();
   await save(env, attempt);
   await env.KV.put(`poolof:${attempt.sha}:${attempt.job}`, pool.id, { expirationTtl: TTL });
   try {
-    const ts = String(Date.now());
+    const ts = String(attempt.dispatchedAt);
     const token = await installToken(env, pool.repo, { contents: 'write' }, attempt.installationId);
     await dispatch(env, pool.repo, token, {
       key: attempt.key,
@@ -146,7 +147,7 @@ async function nextAttempt(env: Env, previous: Attempt) {
     return;
   }
   const attempt: Attempt = { ...previous, key: `logs/${previous.job}/${previous.sha}-${Date.now()}-${crypto.randomUUID()}`,
-    pool: undefined, result: undefined, finishedAt: undefined, startedAt: undefined, runUrl: undefined, runner: undefined, createdAt: Date.now() };
+    pool: undefined, result: undefined, finishedAt: undefined, dispatchedAt: undefined, startedAt: undefined, runUrl: undefined, runner: undefined, createdAt: Date.now() };
   // Persist recovery messages before publishing a new current key. If any later write fails,
   // that key already has its own probe and deadline; the board's slot repairs a stale KV pointer.
   await save(env, attempt);
@@ -224,6 +225,11 @@ export async function handleWatchdog(env: Env, body: WatchdogMessage) {
       if (Date.now() - attempt.createdAt > 15 * 60_000) {
         await terminal(env, attempt, 'failure', 'No pool capacity became available within 15 minutes.');
       } else await sendAttempt(env, attempt);
+      return;
+    }
+    // GitHub allocates the runner before setup and service containers; the first step may be minutes later.
+    if (Date.now() - (attempt.dispatchedAt ?? attempt.createdAt) < STARTUP_GRACE_SECONDS * 1000) {
+      await env.WATCHDOG.send(message(attempt, 'probe'), { delaySeconds: PROBE_SECONDS });
       return;
     }
     // Atomic against /started: either this expires the queued attempt, or the runner owns it.
