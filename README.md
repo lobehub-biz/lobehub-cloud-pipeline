@@ -37,8 +37,11 @@ workflow on `main` accepts the dispatch and produces nothing — the probe then 
 
 Pools are ordered by descending weight, after excluding unhealthy or full pools. Weight is a
 cost priority, not a traffic ratio: self-hosted capacity fills first, public hosted capacity next,
-and private hosted capacity last. `max` is a hard limit (currently self 6, public 6, private 2),
+and private hosted capacity last. `max` is a hard limit (currently self 6, public 50, private 2),
 including jobs waiting for a runner. No available slot means a bounded queue, not oversubscription.
+The public and private hosted pools share the organization's standard hosted concurrency quota.
+With GitHub Team's default 60-job limit, these caps leave at least eight slots for other hosted
+workflows when both relay pools are full; this is headroom, not a reservation enforced by GitHub.
 Infrastructure failures open a five-minute circuit (longer for repeated failures); a failed test
 and cancellation do not count as broken infrastructure. Capacity, ownership and health live in
 one transactional Durable Object. Leases last one hour, longer than the 45-minute workflow limit.
