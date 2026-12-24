@@ -4,6 +4,7 @@ import type { Env } from './env';
 const RULES: [string, number][] = [
   ['builds/', 7],
   ['logs/', 30],
+  ['attempts/', 30],
 ];
 
 /**

@@ -56,7 +56,7 @@ bucket_name = "lobehub-cloud-build-logs"
 PRIVATE_REPO = "lobehub-biz/lobehub-cloud"
 MIRROR_REPO = "lobehub-biz/lobehub-cloud-pipeline"
 # Our own Macs first, the free public orchestration repo next, the paid private repo as the floor.
-POOLS = '[{"id":"self","repo":"lobehub-biz/lobehub-cloud","weight":12,"runsOn":["self-hosted","lobehub-cloud-ci"],"max":6},{"id":"public","repo":"lobehub-biz/lobehub-cloud-pipeline","weight":9,"runsOn":["ubuntu-latest"]},{"id":"private","repo":"lobehub-biz/lobehub-cloud","weight":6,"runsOn":["ubuntu-latest"]}]'
+POOLS = '[{"id":"self","repo":"lobehub-biz/lobehub-cloud","weight":12,"runsOn":["self-hosted","lobehub-cloud-ci"],"max":6},{"id":"public","repo":"lobehub-biz/lobehub-cloud-pipeline","weight":9,"runsOn":["ubuntu-latest"],"max":6},{"id":"private","repo":"lobehub-biz/lobehub-cloud","weight":6,"runsOn":["ubuntu-latest"],"max":2}]'
 APP_ID = "6272216"
 DAILY_CAP = "400"
 # The Access app in front of this worker; a signed-in teammate may retry without a link signature.

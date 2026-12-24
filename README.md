@@ -35,10 +35,17 @@ POOLS = '[{"id":"self","repo":"lobehub-biz/lobehub-cloud","weight":12,"runsOn":[
 pool. `repository_dispatch` only runs workflows on the default branch, so a pool repo without the
 workflow on `main` accepts the dispatch and produces nothing — the probe then moves the job on.
 
-The pick is `weight - consecutiveFailures * 40 - inFlight * 20`, so an idle, healthy pool wins and a
-broken one is skipped before its weight matters. The first two ranked pools are tried in order, and
-the one that took the job is written into the check summary (`pool: <id>`). Keep the hosted pool in
-the list: it is the floor when everything else is down.
+Pools are ordered by descending weight, after excluding unhealthy or full pools. Weight is a
+cost priority, not a traffic ratio: self-hosted capacity fills first, public hosted capacity next,
+and private hosted capacity last. `max` is a hard limit (currently self 6, public 6, private 2),
+including jobs waiting for a runner. No available slot means a bounded queue, not oversubscription.
+Infrastructure failures open a five-minute circuit (longer for repeated failures); a failed test
+and cancellation do not count as broken infrastructure. Capacity, ownership and health live in
+one transactional Durable Object. Leases last one hour, longer than the 45-minute workflow limit.
+
+Every attempt retains its pool, PR, SHA, job, check id, runner, run URL and timestamps in KV and
+`attempts/YYYY-MM-DD/*.json` in R2 for 30 days. A summary update no longer erases pool history.
+These records distinguish dispatches, jobs and failovers for a future pool dashboard.
 
 `runsOn` travels as JSON text in the dispatch, so the workflow reads it with `fromJSON`. A pool repo
 must therefore carry the same `build.yml`; drift between pool repos is drift in what a check means.
@@ -49,10 +56,17 @@ The run page (`/r/<sha>`) has "retry failed" and "retry all". Two ways in: the l
 Cloudflare Access session in front of the worker. The signature outlives the log link by a week so an
 overnight timeout is still re-runnable; a signed-in teammate needs no signature at all.
 
-A dispatch that nobody picks up is not waited on: after a minute a probe checks for the `started`
-marker and moves the job to the next untried pool. Both attempts share the job's concurrency group,
-so the new run cancels the waiting old one rather than queueing beside it. A job that did start is
-left alone — then the queue is not the problem.
+A dispatch that nobody picks up is probed after one minute and moved to an untried healthy pool.
+Each attempt gets a new key. The executor claims that key in its first step, before checkout;
+the board atomically decides between a claim and migration. A superseded or duplicate execution
+is rejected before it can run PR code. This works across repositories: GitHub concurrency alone
+is repository-scoped. A started attempt is never redispatched; its 47-minute deadline closes the
+check on failure to report. If every pool is full, capacity is retried for at most 15 minutes.
+
+The executor archives its output and reports to the relay. The relay App updates the **exact check
+id it created**, and writes `done` only after GitHub acknowledges. A reporting outage remains
+retryable. Terminal results are atomically settled in the board so late success cannot overwrite
+cancellation. Probes and deadlines for older keys cannot affect newer attempts.
 
 A push to a pull request supersedes the commit before it: the workflow's `concurrency` group keeps
 one run per stage and PR, and the relay closes the previous commit's checks as `cancelled` in the
@@ -150,6 +164,7 @@ being written; the workflow closes it afterwards with a link that outlives the r
 | --- | --- |
 | `logs/**` | 30 days; the link issued at the end of the run stays valid 7 |
 | `builds/**` | 7 days |
+| `attempts/**` | 30 days |
 | incomplete multipart uploads | aborted after 7 days |
 | the realtime ring | dropped on `/done`, or by a 24-hour alarm if a run dies |
 
@@ -170,3 +185,22 @@ wrangler kv key put --binding=KV --remote jobs '[
 - `script` lets several jobs share one script (shards); `args` goes to it.
 - `name` is the check name. Required-check rulesets match names, so a moved job keeps its old one.
 - `timeout` is seconds before the watchdog first looks.
+
+## Deploying the lifecycle protocol
+
+1. Land the executor changes in **both** repositories (`build.yml` here and `relay-build.yml`
+   in Cloud), together with `.ci/finish.ts`. Verify both default-branch workflows claim an attempt
+   in `Verify dispatch`, passing the run URL including `run_attempt`, before any checkout.
+2. Only then deploy the Worker. Do not deploy the new dispatcher against an old executor: the
+   old executor cannot atomically claim a new-format attempt. Old current keys without an attempt
+   record can still report signed results, and their watchdog deadlines still close unknown runs
+   as failures. This compatibility does not replace updating both workflows first.
+3. Reconcile checks completed during the deployment window. With the run page's existing signature
+   (or an authenticated Access session), POST `/reconcile/<sha>?exp=...&sig=...` for a dry run.
+   Add `apply=true` only after inspecting the proposed check ids and recorded results. Only the
+   latest matching relay-owned legacy check with a recorded terminal result is changed; unknown
+   results are never marked green. This is required because the old Worker only records `/done`
+   and cannot close the check when the new reporter is deployed first.
+4. Verify a real PR in each pool: one owner per attempt, the pinned named check closes, and a
+   rejected/superseded execution cannot replace its result. Unit tests and packaging are separate
+   evidence; do not describe an un-deployed branch as having repaired existing production checks.

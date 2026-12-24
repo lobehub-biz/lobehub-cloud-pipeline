@@ -1,4 +1,5 @@
 import type { Env } from './env';
+import { recoverCheck } from './checkCreation';
 
 const API = 'https://api.github.com';
 // GitHub rejects requests without one; the fetch API does not add it.
@@ -68,6 +69,7 @@ export async function installToken(
 }
 
 export interface CheckInput {
+  externalId?: string;
   conclusion?: 'success' | 'failure' | 'cancelled';
   status?: 'in_progress' | 'completed';
   detailsUrl?: string;
@@ -85,6 +87,7 @@ export async function createCheck(env: Env, token: string, repo: string, sha: st
       status: input.status ?? 'completed',
       ...(input.conclusion ? { conclusion: input.conclusion } : {}),
       details_url: input.detailsUrl,
+      external_id: input.externalId,
       output: { title: input.title, summary: input.summary },
     }),
   });
@@ -108,7 +111,9 @@ export async function createCheckRetrying(
 
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
-      return await createCheck(env, token, repo, sha, name, input);
+      return input.externalId
+        ? await recoverCheck({ repo, sha, name, externalId: input.externalId, appId: env.APP_ID, token }, () => createCheck(env, token, repo, sha, name, input))
+        : await createCheck(env, token, repo, sha, name, input);
     } catch (error) {
       lastError = error;
       await new Promise((resolve) => setTimeout(resolve, 300 * (attempt + 1)));
@@ -184,8 +189,9 @@ export async function closeCheck(
     `${API}/repos/${repo}/commits/${sha}/check-runs?check_name=${encodeURIComponent(name)}&per_page=100`,
     { headers },
   );
-  const runs = ((await found.json()) as { check_runs?: { details_url?: string; id: number }[] }).check_runs ?? [];
-  const own = match ? runs.find((run) => run.details_url?.includes(match)) : runs[0];
+  const runs = ((await found.json()) as { check_runs?: { details_url?: string; id: number; app: { id: number } }[] }).check_runs ?? [];
+  const owned = runs.filter((run) => run.app.id === Number(env.APP_ID));
+  const own = match ? owned.find((run) => run.details_url?.includes(match) || run.details_url?.includes(`/r/${sha}`)) : owned[0];
   const id = own?.id;
   const body = JSON.stringify({
     name,

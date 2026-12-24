@@ -60,6 +60,7 @@ jobs:
     steps:
       # A stale or forged dispatch is refused here, not only at the worker.
       - name: Verify dispatch
+        id: claim
         env:
           RELAY_SECRET: ${{ secrets.RELAY_SECRET }}
         run: |
@@ -72,6 +73,12 @@ jobs:
           echo "SCOPE_SIG=$(printf '%s' "$SHA" | openssl dgst -sha256 -hmac "$RELAY_SECRET" -hex | sed 's/^.* //')" >> "$GITHUB_ENV"
           want=$(printf '%s' "$REPO.$SHA.$JOB.$ts" | openssl dgst -sha256 -hmac "$RELAY_SECRET" -hex | sed 's/^.* //')
           [ "$want" = '${{ github.event.client_payload.sig }}' ] || { echo '::error::bad signature'; exit 1; }
+          curl --fail-with-body -sS --retry 2 --retry-all-errors --max-time 20 \
+            -X POST -H "x-ingest-sig: $(printf '%s' "$LOG_KEY" | openssl dgst -sha256 -hmac "$RELAY_SECRET" -hex | sed 's/^.* //')" \
+            -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" \
+            --get --data-urlencode "run=https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT" \
+            --data-urlencode "runner=$RUNNER_NAME" "$VIEWER_BASE/started/$LOG_KEY"
+          echo "accepted=true" >> "$GITHUB_OUTPUT"
 
       - uses: actions/create-github-app-token@v1
         id: app
@@ -123,9 +130,6 @@ jobs:
           : > "$CI_FAILED"
           echo "INGEST_URL=$VIEWER_BASE/ingest/$LOG_KEY" >> "$GITHUB_ENV"
           echo "INGEST_SIG=$(printf '%s' "$LOG_KEY" | openssl dgst -sha256 -hmac "$RELAY_SECRET" -hex | sed 's/^.* //')" >> "$GITHUB_ENV"
-          # Tells the watchdog a runner actually picked this up; a queued run cannot send it.
-          curl -sS -o /dev/null -m 10 -H "x-ingest-sig: $(printf '%s' "$LOG_KEY" | openssl dgst -sha256 -hmac "$RELAY_SECRET" -hex | sed 's/^.* //')" \
-            -X POST -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" "$VIEWER_BASE/started/$LOG_KEY" || true
 
       # `nohup` because each step is its own process group; the pump outlives this step and
       # exits by itself once `$CI_DONE` exists.
@@ -159,7 +163,7 @@ jobs:
           PR: ${{ env.PR }}
 
       - name: Report
-        if: always()
+        if: always() && steps.claim.outputs.accepted == 'true'
         run: |
           : > "$CI_DONE"
           sleep 3      # the pump polls every second and drains the tail before it exits
@@ -167,4 +171,5 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           RELAY_SECRET: ${{ secrets.RELAY_SECRET }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+          JOB_STATUS: ${{ job.status }}
