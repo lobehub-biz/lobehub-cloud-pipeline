@@ -28,7 +28,7 @@ Where a job runs is chosen per dispatch, from the `POOLS` variable; `DEFAULT_POO
 workflow plus the `runs-on` labels it accepts:
 
 ```toml
-POOLS = '[{"id":"self","repo":"lobehub-biz/lobehub-cloud","weight":12,"runsOn":["self-hosted","lobehub-cloud-ci"]},{"id":"public","repo":"lobehub-biz/lobehub-cloud-pipeline","weight":9,"runsOn":["ubuntu-latest"]},{"id":"private","repo":"lobehub-biz/lobehub-cloud","weight":6,"runsOn":["ubuntu-latest"]}]'
+POOLS = '[{"id":"self","repo":"lobehub-biz/lobehub-cloud","weight":12,"runsOn":["self-hosted","lobehub-cloud-ci"]},{"id":"public","repo":"lobehub-biz/lobehub-cloud-pipeline","weight":9,"runsOn":["ubuntu-latest"]},{"id":"private","repo":"lobehub-biz/lobehub-cloud","weight":1,"runsOn":["ubuntu-latest"]}]'
 ```
 
 `lobehub-cloud` carries its own `relay-build.yml`; the public orchestration repo stays as the free
