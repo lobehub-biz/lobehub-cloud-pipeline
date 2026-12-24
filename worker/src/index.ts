@@ -1,12 +1,15 @@
 import { hmac, logSignature, timingSafeEqual, verifyGithub } from './crypto';
 import { LABEL, ENSURE_SECONDS, type Env, type JobSpec, type WatchdogMessage } from './env';
-import { addLabel, closeCheck, installToken, pullFor } from './github';
+import { closeCheck, installToken, pullFor } from './github';
 import { startsRun } from './events';
+import { changedFiles } from './scope';
+import { planJobs } from './planning';
+import { cancelClosedPr, cancellationState } from './closedPr';
 import { jobSpecs } from './jobs';
 import { logFeed, logList } from './logfeed';
 import { prune } from './prune';
 import { reconcile } from './reconcile';
-import { startJob, started, done, handleWatchdog, cancelAttempt } from './scheduling';
+import { boardCall, startJob, started, done, handleWatchdog, cancelAttempt } from './scheduling';
 import { runView } from './run';
 import { viewer } from './viewer';
 
@@ -34,6 +37,7 @@ export default {
     const url = new URL(request.url);
 
     if (url.pathname === '/health') return json({ ok: true });
+    if (url.pathname === '/cancel-state' && request.method === 'POST') return cancellationState(request, env);
     if (url.pathname === '/webhook' && request.method === 'POST') return webhook(request, env);
 
     if (url.pathname.startsWith('/ingest/')) return ingest(request, url, env);
@@ -68,6 +72,13 @@ export default {
       const body = message.body;
       const { sha } = body;
 
+      if (body.kind === 'closed-pr' && body.pr) {
+        await cancelClosedPr(env, body.repo, body.pr, sha, body.installationId, body.closeVersion);
+        if (body.tries === 0) await env.WATCHDOG.send({ ...body, tries: 1 }, { delaySeconds: 60 });
+        message.ack();
+        continue;
+      }
+
       if (body.kind === 'start' && body.spec) {
         await startJob(env, body.installationId, body.spec, {
           sha,
@@ -76,6 +87,7 @@ export default {
           baseSha: body.baseSha ?? null,
           headRef: body.headRef ?? null,
           installationId: body.installationId,
+          generation: body.generation,
         });
         message.ack();
         continue;
@@ -84,14 +96,16 @@ export default {
       // The checks themselves: a push whose event was dropped leaves a red commit with no run behind
       // it, which no timeout can reach because nothing opened a check.
       if (body.kind === 'ensure') {
-        if (await env.KV.get(`cancel:${sha}:`)) {
+        if ((body.pr && (await boardPr(env, 'pr-status', body.pr)).closed) || (!body.generation && await env.KV.get(`cancel:${sha}:`))) {
           message.ack();
           continue;
         }
 
         const missing: JobSpec[] = [];
-        for (const spec of await jobSpecs(env)) {
-          if (!(await env.KV.get(`runkey:${sha}:${spec.id}`))) missing.push(spec);
+        for (const spec of body.specs ?? await jobSpecs(env)) {
+          const key = await env.KV.get(`runkey:${sha}:${spec.id}`);
+          const attempt = key && body.generation ? await env.KV.get(`attempt:${key}`) : null;
+          if (!key || (body.generation && (!attempt || JSON.parse(attempt).generation !== body.generation))) missing.push(spec);
         }
 
         if (missing.length) {
@@ -104,6 +118,7 @@ export default {
                 baseSha: body.baseSha ?? null,
                 headRef: body.headRef ?? null,
                 installationId: body.installationId,
+                generation: body.generation,
               }),
             ),
           );
@@ -118,6 +133,8 @@ export default {
   },
 };
 
+const boardPr = (env: Env, action: string, pr: number, version?: string) => boardCall(env, action, '', { pr: String(pr), ...(version ? { version } : {}) });
+
 const empty = () => new Response(null, { status: 204 });
 
 async function webhook(request: Request, env: Env): Promise<Response> {
@@ -128,19 +145,25 @@ async function webhook(request: Request, env: Env): Promise<Response> {
 
   const event = request.headers.get('x-github-event');
   const body = JSON.parse(raw) as Record<string, any>;
-  if (!startsRun(event, body, env.PRIVATE_REPO)) return empty();
-
+  if (event !== 'pull_request' || body.repository?.full_name !== env.PRIVATE_REPO) return empty();
   const pr = body.pull_request;
-
-  // Best effort: the label is also the marker a later event reads. A missing permission only
-  // costs that marker, never the run.
-  if (!(pr.labels ?? []).some((label: { name: string }) => label.name === LABEL)) {
-    try {
-      await addLabel(env, await installToken(env, env.PRIVATE_REPO, { issues: 'write' }, body.installation?.id), pr.number, LABEL);
-    } catch {
-      /* advisory only */
-    }
+  if (!pr || pr.base?.ref !== 'main' || (!startsRun(event, body, env.PRIVATE_REPO) && body.action !== 'closed')) return empty();
+  const pullToken = await installToken(env, env.PRIVATE_REPO, { pull_requests: 'read' }, body.installation?.id);
+  const observation = await boardPr(env, 'pr-observe', pr.number);
+  const lookup = await fetch(`https://api.github.com/repos/${env.PRIVATE_REPO}/pulls/${pr.number}`, {
+    headers: { authorization: `Bearer ${pullToken}`, 'user-agent': 'lobehub-cloud-relay', accept: 'application/vnd.github+json' },
+  });
+  if (!lookup.ok) throw new Error(`PR state lookup failed (${lookup.status})`);
+  const current = await lookup.json() as { state: string; updated_at: string; changed_files: number; head: { sha: string } };
+  const version = String(observation.version);
+  if (current.state === 'closed') {
+    await boardPr(env, 'pr-close', pr.number, version);
+    await env.WATCHDOG.send({ kind: 'closed-pr', closeVersion: observation.version, job: '', repo: env.PRIVATE_REPO, sha: current.head.sha, pr: pr.number, key: '', tries: 0, installationId: body.installation?.id });
+    return text('', 202);
   }
+  // Ignore stale close/push deliveries; current GitHub state decides which generation may run.
+  if (body.action === 'closed' || current.head.sha !== pr.head.sha) return empty();
+  await boardPr(env, 'pr-open', pr.number, version);
 
   const sha: string = pr.head.sha;
 
@@ -164,10 +187,12 @@ async function webhook(request: Request, env: Env): Promise<Response> {
   }
   await env.KV.put(`head:${pr.number}`, pr.head.sha, { expirationTtl: 7 * 86_400 });
 
+  const generation = ['reopened', 'labeled'].includes(body.action) ? `${body.action}:${request.headers.get('x-github-delivery') ?? pr.updated_at ?? current.updated_at}` : undefined;
   const number: number = pr.number;
   const base: string = pr.base.ref;
   if (body.installation?.id) await env.KV.put('installation', String(body.installation.id));
-  const specs = await jobSpecs(env);
+  const files = body.action === 'labeled' && body.label?.name === LABEL ? null : await changedFiles(env.PRIVATE_REPO, number, pullToken, current.changed_files);
+  const specs = await planJobs(env, await jobSpecs(env), sha, files, body.installation?.id);
 
   await Promise.all(
     // One message per job, the dispatch happening in the consumer: eight jobs inside this one request
@@ -176,6 +201,7 @@ async function webhook(request: Request, env: Env): Promise<Response> {
       env.WATCHDOG.send({
         job: spec.id,
         kind: 'start',
+        generation,
         spec,
         repo: spec.repo,
         key: '',
@@ -193,7 +219,7 @@ async function webhook(request: Request, env: Env): Promise<Response> {
   // An empty push can land without a usable `pull_request` event at all, and then no check exists to
   // time out. Three minutes later, anything still missing is opened here.
   await env.WATCHDOG.send(
-    { kind: 'ensure', job: '', repo: body.repository.full_name, key: '', pr: number, sha, tries: 0, base, baseSha: pr.base?.sha ?? null, headRef: pr.head?.ref ?? null, installationId: body.installation?.id },
+    { kind: 'ensure', specs, generation, job: '', repo: body.repository.full_name, key: '', pr: number, sha, tries: 0, base, baseSha: pr.base?.sha ?? null, headRef: pr.head?.ref ?? null, installationId: body.installation?.id },
     { delaySeconds: ENSURE_SECONDS },
   );
 

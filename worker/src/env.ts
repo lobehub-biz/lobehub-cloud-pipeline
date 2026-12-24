@@ -26,7 +26,10 @@ export interface WatchdogMessage {
    * needs eight of them and one request runs out of subrequests. `probe` asks whether a runner took
    * the job; `ensure` asks whether the checks were opened at all.
    */
-  kind?: 'start' | 'probe' | 'ensure';
+  kind?: 'start' | 'probe' | 'ensure' | 'closed-pr';
+  specs?: JobSpec[];
+  generation?: string;
+  closeVersion?: number;
   job: string;
   name?: string;
   repo: string;

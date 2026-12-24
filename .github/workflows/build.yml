@@ -1,4 +1,5 @@
 name: relay
+run-name: relay ${{ github.event.client_payload.ctx.repo }} pr=${{ github.event.client_payload.ctx.pr }} sha=${{ github.event.client_payload.ctx.sha }} job=${{ github.event.client_payload.ctx.job }}
 
 # Dispatched by the relay Worker in lobehub-cloud. The payload carries a commit sha, a job id,
 # a log key and an HMAC over `sha.job.ts`; everything executable lives on this branch, so a pull
