@@ -3,12 +3,15 @@ import { pools, PROBE_SECONDS, RUN_DEADLINE_SECONDS, STARTUP_GRACE_SECONDS, type
 import { closeCheck, createCheckRetrying, dispatch, installToken } from './github';
 import { reconcile } from './reconcile';
 import { recordAttempt } from './records';
+import { reportRow } from './rollup';
 
 export type Run = { sha: string; pr: number | null; base: string | null; baseSha: string | null; headRef: string | null; installationId?: number; generation?: string };
 export type Attempt = Run & {
   key: string; job: string; name: string; repo: string; checkId: number; pool?: string;
   script?: string; args?: string; timeout?: number; tried: string[]; createdAt: number;
   runUrl?: string; runner?: string; dispatchedAt?: number; startedAt?: number; finishedAt?: number; result?: string; summary?: string;
+  /** Set when the watchdog closed the attempt at its deadline: nobody claimed it, or the runner never reported. */
+  deadline?: 'no-runner' | 'no-report';
 };
 const TTL = 7 * 86_400;
 const checkName = (spec: JobSpec) => spec.name ?? `relay / ${spec.id}`;
@@ -31,6 +34,8 @@ async function save(env: Env, attempt: Attempt) {
   const day = new Date(attempt.createdAt).toISOString().slice(0, 10);
   await env.LOGS.put(`attempts/${day}/${attempt.key.split('/').pop()}.json`, JSON.stringify(attempt), {
     httpMetadata: { contentType: 'application/json' },
+    // The pool report lists a day with these instead of reading every record.
+    customMetadata: { row: JSON.stringify(reportRow(attempt)) },
   });
 }
 
@@ -247,6 +252,7 @@ export async function handleWatchdog(env: Env, body: WatchdogMessage) {
   }
   // Once execution starts, a timeout never dispatches a second copy of the same work.
   await boardCall(env, 'release', body.key, { outcome: 'infra-failure' });
+  attempt.deadline = lease?.started ? 'no-report' : 'no-runner';
   await terminal(env, attempt, 'failure', lease?.started
     ? 'The runner started but did not report before the deadline.' : 'No runner picked up the job before the deadline.');
 }

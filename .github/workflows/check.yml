@@ -46,5 +46,6 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         working-directory: worker
         run: |
+          bun run ui:build
           bun run types
           bun run test

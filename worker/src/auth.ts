@@ -73,9 +73,9 @@ export async function readAllowed(request: Request, url: URL, env: Env, message:
 /** What a browser gets for a dead link: where to find a live one, not a bare status line. */
 export function expiredPage(): Response {
   const html = `<!doctype html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>链接已过期</title>
-<style>:root{color-scheme:light dark;--bg:#fbfbfc;--ink:#1c1c23;--dim:#575764}@media (prefers-color-scheme:dark){:root{--bg:#0e0e12;--ink:#dcdce3;--dim:#8a8a96}}
-body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--ink);font:13px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace}
-main{max-width:460px;padding:24px}h1{font-size:15px;margin:0 0 8px}p{margin:0 0 6px;color:var(--dim)}</style></head>
+<style>:root{color-scheme:light dark}
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:light-dark(#f7f7f8,#111113);color:light-dark(#18181b,#ececee);font:400 13px/20px -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB",sans-serif}
+main{max-width:460px;padding:24px}h1{font-size:18px;line-height:26px;font-weight:600;margin:0 0 8px}p{margin:0 0 6px;color:light-dark(#52525b,#a1a1aa)}</style></head>
 <body><main><h1>这个链接已经过期</h1><p>日志链接带有时效签名。请回到 PR，重新点开对应 check 的 Details。</p><p>登录过 Cloudflare Access 的浏览器不受时效限制：登录后刷新本页即可。</p></main></body></html>`;
   return new Response(html, { status: 410, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
 }

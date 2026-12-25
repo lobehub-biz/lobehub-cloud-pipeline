@@ -1,0 +1,8 @@
+/* The reset sits in the lowest layer so StyleX's layered rules always win over it. */
+@layer reset {
+  :root { color-scheme: light dark; }
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  button, input { font: inherit; color: inherit; }
+  [hidden] { display: none !important; }
+}

@@ -1,0 +1,33 @@
+/**
+ * What `/pools/state` returns, shared by the worker (poolReport.ts) and the page (worker/ui).
+ * Types only, with no Workers imports, so the browser build can read them.
+ */
+export type RangeKey = '24h' | '7d' | '30d';
+export type ReportRange = { key: RangeKey; from: number; to: number; days: string[] };
+
+export type PoolRow = {
+  pool: string;
+  hits: number;
+  /** Share of all hits in the range, 0–1. */
+  share: number;
+  /** success ÷ (success + failure); null when neither happened. */
+  successRate: number | null;
+  timeouts: number;
+  /** Not claimed within the grace period and moved to the next pool. */
+  notStarted: number;
+  avgQueueMs: number | null;
+  avgRunMs: number | null;
+  p95RunMs: number | null;
+};
+export type JobRow = { job: string; hits: Record<string, number>; total: number; successRate: number | null; timeouts: number; avgRunMs: number | null };
+
+export type PoolReport = {
+  range: ReportRange;
+  pools: string[];
+  totals: { attempts: number; undispatched: number; successRate: number | null; timeouts: number; failovers: number; avgRunMs: number | null };
+  days: { day: string; total: number; hits: Record<string, number> }[];
+  poolRows: PoolRow[];
+  jobs: JobRow[];
+  /** Days in the range not read this time: no rollup yet, and too many older records to read live. */
+  pending: string[];
+};

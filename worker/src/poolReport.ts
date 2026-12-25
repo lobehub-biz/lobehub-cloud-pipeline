@@ -1,0 +1,191 @@
+import type { JobRow, PoolReport, PoolRow, RangeKey, ReportRange } from './reportTypes';
+
+/**
+ * The pool report: which pool each attempt reached, and how each pool held up. Attempts are
+ * grouped by the UTC day they were created, the same day as their `attempts/YYYY-MM-DD/` folder.
+ * A day reduces to a `DaySummary` that merges exactly, so a finished day is stored once as a
+ * rollup and never listed again.
+ */
+export type AttemptRow = {
+  job: string;
+  pool?: string;
+  result?: string;
+  createdAt: number;
+  dispatchedAt?: number;
+  startedAt?: number;
+  finishedAt?: number;
+  deadline?: 'no-runner' | 'no-report';
+  summary?: string;
+};
+
+type PoolAcc = { hits: number; success: number; failure: number; timeouts: number; notStarted: number; queueSum: number; queueN: number; runs: number[] };
+type JobAcc = { hits: Record<string, number>; success: number; failure: number; timeouts: number; runSum: number; runN: number };
+export type DaySummary = { day: string; attempts: number; undispatched: number; pools: Record<string, PoolAcc>; jobs: Record<string, JobAcc> };
+
+const DAY_MS = 86_400_000;
+const DAYS: Record<RangeKey, number> = { '24h': 1, '7d': 7, '30d': 30 };
+
+/**
+ * Records written before `deadline` existed say so only in their summary. Remove this, and the
+ * `summary` field of AttemptRow, after 2027-01-26: by then every record in the 30-day window has the field.
+ */
+const LEGACY_DEADLINE = ['did not report before the deadline', 'No runner picked up the job before the deadline'];
+
+export function timedOut(row: AttemptRow) {
+  return Boolean(row.deadline) || LEGACY_DEADLINE.some((sentence) => row.summary?.includes(sentence));
+}
+
+export function utcDay(ms: number) {
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+/** 24h is a sliding window; 7d and 30d are whole UTC days ending today. */
+export function rangeOf(key: RangeKey, now: number): ReportRange {
+  const from = key === '24h' ? now - DAY_MS : Date.parse(utcDay(now - (DAYS[key] - 1) * DAY_MS));
+  const days: string[] = [];
+  for (let t = Date.parse(utcDay(from)); t <= now; t += DAY_MS) days.push(utcDay(t));
+  return { key, from, to: now, days };
+}
+
+export function summarizeDay(day: string, rows: AttemptRow[]): DaySummary {
+  const summary: DaySummary = { day, attempts: 0, undispatched: 0, pools: {}, jobs: {} };
+  for (const row of rows) {
+    summary.attempts++;
+    if (!row.pool) {
+      summary.undispatched++;
+      continue;
+    }
+    const pool = (summary.pools[row.pool] ??= { hits: 0, success: 0, failure: 0, timeouts: 0, notStarted: 0, queueSum: 0, queueN: 0, runs: [] });
+    const job = (summary.jobs[row.job] ??= { hits: {}, success: 0, failure: 0, timeouts: 0, runSum: 0, runN: 0 });
+    pool.hits++;
+    job.hits[row.pool] = (job.hits[row.pool] ?? 0) + 1;
+    if (row.result === 'success') {
+      pool.success++;
+      job.success++;
+    } else if (row.result === 'failure') {
+      pool.failure++;
+      job.failure++;
+    } else if (row.result === 'not-started') pool.notStarted++;
+    if (timedOut(row)) {
+      pool.timeouts++;
+      job.timeouts++;
+    }
+    if (row.dispatchedAt) {
+      pool.queueSum += row.dispatchedAt - row.createdAt;
+      pool.queueN++;
+    }
+    if (row.startedAt && row.finishedAt) {
+      const run = row.finishedAt - row.startedAt;
+      pool.runs.push(run);
+      job.runSum += run;
+      job.runN++;
+    }
+  }
+  return summary;
+}
+
+const rate = (success: number, failure: number) => (success + failure ? success / (success + failure) : null);
+const average = (sum: number, n: number) => (n ? sum / n : null);
+
+/** Nearest-rank 95th percentile. */
+function p95(values: number[]) {
+  if (!values.length) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.ceil(0.95 * sorted.length) - 1];
+}
+
+/** The report for `range` from its days' summaries; a day without one counts as empty. */
+export function mergeDays(days: DaySummary[], range: ReportRange, poolOrder: string[]): PoolReport {
+  const byDay = new Map(days.map((day) => [day.day, day]));
+  const seen = new Set(days.flatMap((day) => Object.keys(day.pools)));
+  const pools = [...poolOrder, ...[...seen].filter((id) => !poolOrder.includes(id)).sort()];
+
+  const poolAcc = new Map(pools.map((id) => [id, { hits: 0, success: 0, failure: 0, timeouts: 0, notStarted: 0, queueSum: 0, queueN: 0, runs: [] as number[] }]));
+  const jobAcc = new Map<string, JobAcc>();
+  let attempts = 0;
+  let undispatched = 0;
+  for (const day of days) {
+    attempts += day.attempts;
+    undispatched += day.undispatched;
+    for (const [id, acc] of Object.entries(day.pools)) {
+      const total = poolAcc.get(id)!;
+      total.hits += acc.hits;
+      total.success += acc.success;
+      total.failure += acc.failure;
+      total.timeouts += acc.timeouts;
+      total.notStarted += acc.notStarted;
+      total.queueSum += acc.queueSum;
+      total.queueN += acc.queueN;
+      total.runs.push(...acc.runs);
+    }
+    for (const [name, acc] of Object.entries(day.jobs)) {
+      const total = jobAcc.get(name) ?? { hits: Object.fromEntries(pools.map((id) => [id, 0])), success: 0, failure: 0, timeouts: 0, runSum: 0, runN: 0 };
+      for (const [id, n] of Object.entries(acc.hits)) total.hits[id] += n;
+      total.success += acc.success;
+      total.failure += acc.failure;
+      total.timeouts += acc.timeouts;
+      total.runSum += acc.runSum;
+      total.runN += acc.runN;
+      jobAcc.set(name, total);
+    }
+  }
+
+  const allHits = [...poolAcc.values()].reduce((sum, acc) => sum + acc.hits, 0);
+  const poolRows: PoolRow[] = pools.map((id) => {
+    const acc = poolAcc.get(id)!;
+    return {
+      pool: id,
+      hits: acc.hits,
+      share: allHits ? acc.hits / allHits : 0,
+      successRate: rate(acc.success, acc.failure),
+      timeouts: acc.timeouts,
+      notStarted: acc.notStarted,
+      avgQueueMs: average(acc.queueSum, acc.queueN),
+      avgRunMs: average(acc.runs.reduce((sum, run) => sum + run, 0), acc.runs.length),
+      p95RunMs: p95(acc.runs),
+    };
+  });
+  const jobs: JobRow[] = [...jobAcc.entries()]
+    .map(([job, acc]) => {
+      const total = Object.values(acc.hits).reduce((sum, n) => sum + n, 0);
+      return { job, hits: acc.hits, total, successRate: rate(acc.success, acc.failure), timeouts: acc.timeouts, avgRunMs: average(acc.runSum, acc.runN) };
+    })
+    .sort((a, b) => b.total - a.total || a.job.localeCompare(b.job));
+  const all = [...poolAcc.values()];
+  const runs = all.flatMap((acc) => acc.runs);
+
+  return {
+    range,
+    pools,
+    totals: {
+      attempts,
+      undispatched,
+      successRate: rate(all.reduce((sum, acc) => sum + acc.success, 0), all.reduce((sum, acc) => sum + acc.failure, 0)),
+      timeouts: all.reduce((sum, acc) => sum + acc.timeouts, 0),
+      failovers: all.reduce((sum, acc) => sum + acc.notStarted, 0),
+      avgRunMs: average(runs.reduce((sum, run) => sum + run, 0), runs.length),
+    },
+    days: range.days.map((day) => {
+      const summary = byDay.get(day);
+      const hits: Record<string, number> = Object.fromEntries(pools.map((id) => [id, 0]));
+      for (const [id, acc] of Object.entries(summary?.pools ?? {})) hits[id] = acc.hits;
+      return { day, total: summary?.attempts ?? 0, hits };
+    }),
+    poolRows,
+    jobs,
+    pending: [],
+  };
+}
+
+/** The report straight from attempts: those inside the range, grouped by UTC day. */
+export function summarize(rows: AttemptRow[], range: ReportRange, poolOrder: string[]): PoolReport {
+  const byDay = new Map<string, AttemptRow[]>();
+  for (const row of rows) {
+    if (row.createdAt < range.from || row.createdAt > range.to) continue;
+    const day = utcDay(row.createdAt);
+    const list = byDay.get(day);
+    if (list) list.push(row);
+    else byDay.set(day, [row]);
+  }
+  return mergeDays([...byDay].map(([day, dayRows]) => summarizeDay(day, dayRows)), range, poolOrder);
+}

@@ -12,10 +12,14 @@ import { logFeed, logList } from './logfeed';
 import { runLink } from './links';
 import { prune } from './prune';
 import { rememberPr } from './records';
+import type { RangeKey } from './reportTypes';
+import { poolReport } from './rollup';
 import { reconcile } from './reconcile';
 import { boardCall, startJob, started, done, handleWatchdog, cancelAttempt } from './scheduling';
 import { runState } from './state';
-import { asset, runPage } from './ui/shell';
+import { shellPage } from './ui/shell';
+// Written by `ui:build`; wrangler bundles `.txt` as a Text module by default.
+import VERSION from '../ui/dist/_/version.txt';
 
 export { LogRoom } from './room';
 export { PoolBoard } from './board';
@@ -39,7 +43,6 @@ export default {
     const url = new URL(request.url);
 
     if (url.pathname === '/health') return json({ ok: true });
-    if (url.pathname.startsWith('/_/')) return asset(url.pathname) ?? text('not found', 404);
     if (url.pathname === '/cancel-state' && request.method === 'POST') return cancellationState(request, env);
     if (url.pathname === '/webhook' && request.method === 'POST') return webhook(request, env);
 
@@ -50,6 +53,8 @@ export default {
     if (url.pathname.startsWith('/scope/')) return scope(request, url, env);
     if (url.pathname.startsWith('/watch/')) return watch(url, env, request);
     if (url.pathname.startsWith('/v/')) return view(url, env, request);
+    if (url.pathname === '/pools') return pools(url, env, request);
+    if (url.pathname === '/pools/state') return poolsState(url, env, request);
     if (/^\/r\/[^/]+\/state$/.test(url.pathname)) return state(url, env, request);
     if (url.pathname.startsWith('/r/')) return run(url, env, request);
     if (url.pathname.startsWith('/rerun/') && request.method === 'POST') return rerun(url, request, env);
@@ -333,7 +338,23 @@ async function run(url: URL, env: Env, request: Request): Promise<Response> {
   // `/r/<sha>` rather than a log key: one page shows every job of that commit.
   const sha = url.pathname.slice(3);
   if (!/^[0-9a-f]{7,40}$/i.test(sha) || !(await readAllowed(request, url, env, `run/${sha}`))) return expiredPage();
-  return runPage(sha, url.search, env.PRIVATE_REPO);
+  return shellPage({ page: 'run', sha, search: url.search, repo: env.PRIVATE_REPO }, VERSION.trim());
+}
+
+/** The pool report is for people behind Access only; no signed link reaches it. */
+async function pools(url: URL, env: Env, request: Request): Promise<Response> {
+  if (!(await verifyAccess(request, env))) return text('需要 Cloudflare Access 登录', 403);
+  return shellPage({ page: 'pools', search: url.search, repo: env.PRIVATE_REPO }, VERSION.trim());
+}
+
+const RANGES: RangeKey[] = ['24h', '7d', '30d'];
+
+async function poolsState(url: URL, env: Env, request: Request): Promise<Response> {
+  if (!(await verifyAccess(request, env))) return text('需要 Cloudflare Access 登录', 403);
+  const range = RANGES.find((key) => key === url.searchParams.get('range')) ?? '7d';
+  return new Response(JSON.stringify(await poolReport(env, range)), {
+    headers: { 'cache-control': 'no-store', 'content-type': 'application/json', 'x-robots-tag': 'noindex' },
+  });
 }
 
 async function logRoute(url: URL, env: Env, request: Request): Promise<Response> {

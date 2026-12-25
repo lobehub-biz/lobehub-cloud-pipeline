@@ -3,6 +3,7 @@ import { STARTUP_GRACE_SECONDS, type Env } from './env';
 import { jobSpecs } from './jobs';
 import { LINK_TTL } from './links';
 import { attemptKeys, prMeta } from './records';
+import type { JobResult, JobState, RunState } from './runTypes';
 import { boardCall, type Attempt } from './scheduling';
 
 /**
@@ -11,23 +12,6 @@ import { boardCall, type Attempt } from './scheduling';
  */
 const CAPACITY_WAIT_MS = 15 * 60_000;
 const HISTORY = 5;
-
-export type JobResult = 'pending' | 'queued' | 'running' | 'success' | 'failure' | 'cancelled' | 'skipped';
-export type JobState = {
-  id: string; name: string; result: JobResult; phase?: 'capacity' | 'claim' | 'running';
-  attempt: number; attempts: { key: string; result?: string; createdAt?: number; archiveUrl?: string }[];
-  pool?: string; runner?: string; runUrl?: string; key?: string;
-  /** Why a job ended without its own output: the watchdog's or a cancellation's summary. */
-  note?: string; started?: boolean;
-  createdAt?: number; dispatchedAt?: number; startedAt?: number; finishedAt?: number;
-  capacityEndsAt?: number; graceEndsAt?: number;
-  logUrl: string; watchUrl?: string; archiveUrl?: string; artifactUrl?: string;
-};
-export type RunState = {
-  run: { sha: string; pr: number | null; title?: string; headRef?: string; author?: string; startedAt?: number };
-  jobs: JobState[];
-  pools: { id: string; busy: number; max?: number; circuitUntil?: number }[];
-};
 
 const readAttempt = async (env: Env, key: string): Promise<Attempt | null> => {
   const raw = await env.KV.get(`attempt:${key}`);

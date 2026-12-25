@@ -4,14 +4,30 @@
   "type": "module",
   "version": "0.1.0",
   "scripts": {
-    "deploy": "wrangler deploy",
+    "deploy": "bun run ui:build && wrangler deploy",
     "dev": "wrangler dev",
-    "test": "bun test ./src ./test",
-    "types": "tsc --noEmit"
+    "test": "bun test ./src ./test ./ui/src",
+    "types": "tsc --noEmit && tsc --noEmit -p ui",
+    "ui:build": "vite build --config ui/vite.config.ts",
+    "ui:dev": "vite --config ui/vite.config.ts"
   },
+  "browserslist": [
+    "last 2 Chrome versions",
+    "last 2 Firefox versions",
+    "last 2 Safari versions"
+  ],
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20260101.0",
+    "@phosphor-icons/core": "^2.1.1",
+    "@stylexjs/unplugin": "^0.19.2",
     "typescript": "^5.7.3",
+    "unplugin": "^2.3.11",
+    "vite": "^8.4.6",
+    "vite-plugin-solid": "^2.11.17",
     "wrangler": "^4.5.0"
+  },
+  "dependencies": {
+    "@stylexjs/stylex": "^0.19.2",
+    "solid-js": "^1.9.21"
   }
 }

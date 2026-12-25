@@ -13,6 +13,11 @@ preview_urls = false
 pattern = "ci-replay.lobe.li"
 custom_domain = true
 
+# The page's built assets (worker/ui, `bun run ui:build`). They all live under `/_/`, so only
+# those paths are answered from here; every other request still reaches the worker.
+[assets]
+directory = "./ui/dist"
+
 # Realtime log pipe. One object per run; it holds nothing durable, so plain (non-SQLite) classes.
 [[durable_objects.bindings]]
 name = "ROOMS"

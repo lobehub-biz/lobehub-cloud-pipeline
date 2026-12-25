@@ -1,0 +1,78 @@
+/**
+ * What each token is for, by group, as the Token page lists it. tokens.test.ts fails when a token
+ * in tokens.stylex.ts has no row here, or a row names a token that no longer exists.
+ */
+export const TOKEN_USES = {
+  colors: {
+    bg: '页面底色',
+    bar: '顶栏、工具栏',
+    surface: '卡片、列表、表格',
+    surfaceRaised: '菜单、toast、弹层',
+    fill: '悬停、日志步骤行、中性 chip',
+    separator: '控件和卡片边线',
+    separatorSoft: '行与行之间',
+    text: '正文、任务名',
+    textSecondary: 'meta、状态文字',
+    textTertiary: '分组标签、表头、快捷键',
+    gutter: '日志行号',
+    accent: '选中、焦点、日志里的文件位置',
+    accentFill: '选中的分段、查找命中行',
+    accentLine: '焦点环、选中边线',
+    primary: '主按钮（每屏一个）',
+    primaryLine: '主按钮边线（同主按钮底）',
+    onPrimary: '主按钮文字',
+    negative: '失败圆点、错误竖线',
+    negativeFill: '错误行、失败 chip 底',
+    negativeLine: '危险按钮、失败 toast 的边线',
+    negativeText: '失败标题、原因、错误行文字',
+    positive: '通过、运行中实时标记',
+    positiveFill: '通过 chip 底',
+    warning: '运行中圆点、排队',
+    warningFill: '排队 chip 底、横幅',
+    hit: '查找命中高亮',
+    series1: '池 self',
+    series2: '池 public',
+    series3: '池 private',
+  },
+  ansi: {
+    a0: 'ANSI 黑', a1: 'ANSI 红', a2: 'ANSI 绿', a3: 'ANSI 黄', a4: 'ANSI 蓝', a5: 'ANSI 品红', a6: 'ANSI 青', a7: 'ANSI 白',
+    a8: 'ANSI 亮黑', a9: 'ANSI 亮红', a10: 'ANSI 亮绿', a11: 'ANSI 亮黄', a12: 'ANSI 亮蓝', a13: 'ANSI 亮品红', a14: 'ANSI 亮青', a15: 'ANSI 亮白',
+  },
+  type: {
+    fontUi: '界面文字字体栈',
+    fontMono: '日志、SHA、数字',
+    title: '页面结论',
+    heading: '任务名、面板标题',
+    body: '正文、按钮、表格',
+    meta: 'meta、表头、标签',
+    log: '日志、SHA、时长、数字；日志行高的唯一来源',
+  },
+  radius: {
+    key: '键帽、chip',
+    control: '按钮、输入框',
+    card: '卡片、表格容器',
+    float: '菜单、toast',
+  },
+  size: {
+    control: '按钮、输入框、分段',
+    row: '任务行、表格行',
+    bar: '顶栏',
+  },
+  space: {
+    card: '卡片和行的左右内边距',
+    s1: '图标与文字',
+    s2: '同组控件之间',
+    s3: '行内分组',
+    s4: '卡片内边距、卡片之间',
+    s6: '页面内边距、区块之间',
+    s8: '页面顶部留白',
+  },
+  depth: {
+    float: '菜单、toast（暗色是 1px 线）',
+  },
+  motion: {
+    quick: '悬停、按下',
+    menu: '菜单展开',
+    enter: 'toast 出现',
+  },
+} as const satisfies Record<string, Record<string, string>>;

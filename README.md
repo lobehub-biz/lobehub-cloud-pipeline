@@ -48,7 +48,13 @@ one transactional Durable Object. Leases last one hour, longer than the 45-minut
 
 Every attempt retains its pool, PR, SHA, job, check id, runner, run URL and timestamps in KV and
 `attempts/YYYY-MM-DD/*.json` in R2 for 30 days. A summary update no longer erases pool history.
-These records distinguish dispatches, jobs and failovers for a future pool dashboard.
+An attempt the watchdog closes at its deadline records why in `deadline` (`no-runner`, `no-report`).
+
+The pool report (`/pools`, Access only) reads these records over 24 hours, 7 or 30 days: hits and
+share per pool per UTC day, each pool's success rate, timeouts, unclaimed attempts moved on, queue
+and run times, and which pool each job landed on. Each record carries its report fields as R2
+metadata, so a day reads in one listing; the daily prune writes a finished day to
+`rollups/attempts/YYYY-MM-DD.json` (up to three a run) and the report reads that afterwards.
 
 `runsOn` travels as JSON text in the dispatch, so the workflow reads it with `fromJSON`. A pool repo
 must therefore carry the same `build.yml`; drift between pool repos is drift in what a check means.
@@ -56,7 +62,7 @@ must therefore carry the same `build.yml`; drift between pool repos is drift in 
 ### Retrying
 
 The run page (`/r/<sha>`) leads with what failed: one card per failed job with the reason and the
-lines around the first error, then live tails of running jobs, the queue, and what passed. Its split
+lines around the first error, beside a rail listing every job with its state and duration. Its split
 button reruns the failed jobs; its menu reruns the current job or everything, and cancels unfinished
 jobs (`POST /rerun/<sha>?mode=failed|job|all`, `POST /cancel/<sha>?job=<id>|all`). Each failure card
 and the log view (`/r/<sha>#job=<id>&L=<n>`, Esc back, `j`/`k` between jobs, `e` between errors)
@@ -140,6 +146,8 @@ watchdog queue, and the reader. It is the only part of this repository that runs
 - `POST /rerun/<sha>`, `POST /cancel/<sha>` — rerun failed, one or all jobs; cancel unfinished ones
 - `/r/<sha>`, `/r/<sha>/state`, `/log/<sha>/<job>`, `/a/<key>` — run page, its JSON, one log as text, one archive
 - `/v/<key>` — an old per-log link, redirected to its job on the run page
+- `/pools`, `/pools/state?range=24h|7d|30d` — the pool report and its JSON, behind an Access session only
+- `/_/*` — the page's built assets (`worker/ui`, Solid + StyleX; see [`DESIGN.md`](./DESIGN.md))
 - `/ingest`, `/put`, `/done`, `/started`, `/scope` — the write side, used by the jobs themselves
 
 The whole surface is walled by Cloudflare Access: pages want a person, writes want the `pipeline-ci`
@@ -147,8 +155,9 @@ service token. `/webhook` is the single bypass — GitHub App deliveries cannot 
 own HMAC is what guards it. Every URL is signed with the same secret, so a link is useless without it.
 
 ```
-wrangler deploy           # from worker/
+bun run deploy            # from worker/: builds worker/ui, then wrangler deploy
 wrangler tail             # watch it
+bun run ui:dev            # the pages against sample data, http://localhost:5173
 ```
 
 ## Running a stage locally
@@ -183,6 +192,7 @@ being written; the workflow closes it afterwards with a link that outlives the r
 | `logs/**` | 30 days; the link issued at the end of the run stays valid 7 |
 | `builds/**` | 7 days |
 | `attempts/**` | 30 days |
+| `rollups/**` | 30 days |
 | incomplete multipart uploads | aborted after 7 days |
 | the realtime ring | dropped on `/done`, or by a 24-hour alarm if a run dies |
 

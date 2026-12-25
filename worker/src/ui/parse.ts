@@ -1,7 +1,7 @@
 /**
  * Structure of a relay log: exec.sh steps, pr-gates sub-steps, the errors inside a failed step,
- * and the excerpt a failure card shows. Self-contained on purpose: the client gets this exact
- * function through `parseLog.toString()`, so it may not reach anything outside its own body.
+ * and the excerpt a failure card shows. The page (worker/ui) imports it as is, so the run page
+ * and "复制给 Agent" read a log the same way these tests do.
  */
 export type LogStep = { name: string; start: number; end: number | null; exit: number | null; startedAt?: string; parent?: number };
 export type LogError = { line: number; source: 'vitest' | 'tsc' | 'eslint' | 'actions' | 'generic' };
