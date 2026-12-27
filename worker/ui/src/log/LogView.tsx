@@ -335,11 +335,9 @@ export function LogView(props: { jobId: string }) {
       await appendAll(text);
       if (disposed || loadedKey !== j.key) return;
       parse();
-      if (unfinished(j) && j.watchUrl) return stream(j, false);
-      const result = parsed()!;
       if (line) gotoLine(line - 1, true);
-      else if (result.errors.length) nextError(1);
-      else scroller.scrollTop = scroller.scrollHeight;
+      else toLatest();
+      if (unfinished(j) && j.watchUrl) return stream(j, false);
     } catch (error) {
       setLoadError(`读取日志失败：${error instanceof Error ? error.message : error}`);
     }
@@ -385,11 +383,18 @@ export function LogView(props: { jobId: string }) {
       if (disposed) return;
       attemptKey = attempt.key;
       parse();
+      toLatest();
       setBanner({ kind: 'attempt', n, result: LABEL[attempt.result as keyof typeof LABEL] ?? attempt.result ?? '未知' });
     } catch (error) {
       toast(`操作失败：读取这次尝试的日志失败（${error instanceof Error ? error.message : error}）`, {});
       load(job()!, 0);
     }
+  }
+
+  /** Opening a log always starts at its latest line and keeps following live output. */
+  function toLatest() {
+    follow = true;
+    scroller.scrollTop = scroller.scrollHeight;
   }
 
   function gotoLine(i: number, select: boolean) {

@@ -47,15 +47,16 @@ export async function patchCheck(env: Env, attempt: Attempt, result?: string, su
     body: JSON.stringify({
       ...(result ? { status: 'completed', conclusion: result } : {}),
       output: { title: result ? `${attempt.job} ${result}` : 'running', summary: summary ??
-        `\`${attempt.sha}\`${attempt.pr ? ` · #${attempt.pr}` : ''}\n\npool: ${attempt.pool ?? 'waiting for capacity'}\n\n${attempt.runUrl ? `Run: ${attempt.runUrl}\n\n` : ''}${attempt.result ? `Result: ${attempt.result}\n\n` : ''}Retry and logs: ${await runUrl(env, attempt.sha)}` },
+        `\`${attempt.sha}\`${attempt.pr ? ` · #${attempt.pr}` : ''}\n\npool: ${attempt.pool ?? 'waiting for capacity'}\n\n${attempt.runUrl ? `Run: ${attempt.runUrl}\n\n` : ''}${attempt.result ? `Result: ${attempt.result}\n\n` : ''}Retry and logs: ${await runUrl(env, attempt.sha, attempt.job)}` },
     }),
   });
   if (!response.ok) throw new Error(`check update failed (${response.status})`);
 }
 
-async function runUrl(env: Env, sha: string) {
+async function runUrl(env: Env, sha: string, job?: string) {
   const exp = Math.floor(Date.now() / 1000) + TTL;
-  return `${env.VIEWER_BASE}/r/${sha}?exp=${exp}&sig=${await logSignature(`run/${sha}`, exp, env.RELAY_SECRET)}`;
+  const url = `${env.VIEWER_BASE}/r/${sha}?exp=${exp}&sig=${await logSignature(`run/${sha}`, exp, env.RELAY_SECRET)}`;
+  return job ? `${url}#job=${encodeURIComponent(job)}` : url;
 }
 
 function message(attempt: Attempt, kind?: WatchdogMessage['kind']): WatchdogMessage {
@@ -92,7 +93,7 @@ export async function startJob(env: Env, installationId: number | undefined, spe
   key = registration.key;
   const token = await installToken(env, spec.repo, { checks: 'write' }, installationId);
   const checkId = await createCheckRetrying(env, token, spec.repo, run.sha, checkName(spec), {
-    externalId: key, detailsUrl: await runUrl(env, run.sha), status: 'in_progress', title: 'waiting for a runner',
+    externalId: key, detailsUrl: await runUrl(env, run.sha, spec.id), status: 'in_progress', title: 'waiting for a runner',
     summary: 'Waiting for pool capacity. The relay will record each dispatch and its runner.',
   });
   const attempt: Attempt = { ...run, installationId, key, checkId, job: spec.id, name: checkName(spec), repo: spec.repo,

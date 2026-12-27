@@ -201,6 +201,12 @@ describe('relay lifecycle', () => {
     expect(patches).toHaveLength(count);
   });
 
+  test('checks link to their own job log with the hash fragment', async () => {
+    await startJob(env, 1, spec, run);
+    expect(createdChecks[0][5].detailsUrl).toMatch(/#job=pr-gates$/);
+    const summary = patches.find((patch) => patch.body.output?.summary)?.body.output.summary;
+    expect(summary).toContain('#job=pr-gates');
+  });
   test('named check is closed by its exact id, with pool history retained', async () => {
     await startJob(env, 1, spec, run);
     const id = patches[0].url;
