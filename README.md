@@ -56,9 +56,14 @@ the key is missing or unreadable only `PRIVATE_REPO` is served, as before:
 
 ```json
 [{ "repo": "lobehub-biz/lobehub-cloud" },
- { "repo": "lobehub-biz/lobot", "dailyCap": 120, "pools": ["public"],
-   "jobs": [{ "id": "build", "name": "Build app bundle", "repo": "lobehub-biz/lobot" }] }]
+ { "repo": "lobehub-biz/lobot", "dailyCap": 200, "pools": ["public"],
+   "jobs": [{ "id": "build", "script": "lobot-build", "name": "Build app bundle", "repo": "lobehub-biz/lobot" }] }]
 ```
+
+`wrangler kv key put --binding=KV --remote projects '<the JSON above>'` writes the list. Lobot's one
+job is `.ci/jobs/lobot-build.sh` (`pnpm run build:main`; the workflow's Install step already ran
+`pnpm install`), its `name` is pinned to lobot's required check `Build app bundle`, and its `pools`
+is `["public"]` so it only spends free hosted minutes.
 
 `repo` is the routing key (`pull_request` webhooks are matched on `repository.full_name`). The
 project id is the repository name. Optional: `branch` (default `main`), `label` (default `ci:build`),
