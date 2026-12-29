@@ -92,7 +92,17 @@ export type Pool = {
   runsOn: string[];
   /** Jobs allowed at once. A weight penalty only ranks a pool, it never stops it taking every job. */
   max?: number;
+  /**
+   * How GitHub charges for a minute here: a public repository's hosted minutes are free, a private
+   * repository's are billed against the included quota, self-hosted runners cost GitHub nothing.
+   * Absent means `paid` unless `runsOn` carries `self-hosted` — an unlisted pool claims no saving.
+   */
+  billing?: 'free' | 'paid' | 'own';
 };
+
+export function poolBilling(pool: Pool): 'free' | 'paid' | 'own' {
+  return pool.billing ?? (pool.runsOn?.includes('self-hosted') ? 'own' : 'paid');
+}
 
 /** One pool until a second one exists. Order does not matter; the score decides. */
 export const DEFAULT_POOLS: Pool[] = [

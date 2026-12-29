@@ -37,6 +37,17 @@ export function billedMinutes(row: AttemptRow) {
 }
 
 /**
+ * GitHub's list price for a hosted Linux minute. A public repository's minutes are free, so every
+ * minute spent on a `free` pool instead of a paid one saves this much. One constant, never stored:
+ * the money is derived on read, so a price or policy change is one edit, not a migration — and if
+ * free public minutes go away, this is the line that stops being true.
+ */
+export const HOSTED_USD_PER_MINUTE = 0.008;
+
+/** How each pool is billed. A pool missing here saves nothing: never claim a saving unverified. */
+export type Billing = Record<string, 'free' | 'paid' | 'own'>;
+
+/**
  * Records written before `deadline` existed say so only in their summary. Remove this, and the
  * `summary` field of AttemptRow, after 2027-01-26: by then every record in the 30-day window has the field.
  */
@@ -107,7 +118,7 @@ function p95(values: number[]) {
 }
 
 /** The report for `range` from its days' summaries; a day without one counts as empty. */
-export function mergeDays(days: DaySummary[], range: ReportRange, poolOrder: string[]): PoolReport {
+export function mergeDays(days: DaySummary[], range: ReportRange, poolOrder: string[], billing: Billing = {}): PoolReport {
   const byDay = new Map(days.map((day) => [day.day, day]));
   const seen = new Set(days.flatMap((day) => Object.keys(day.pools)));
   const pools = [...poolOrder, ...[...seen].filter((id) => !poolOrder.includes(id)).sort()];
@@ -158,6 +169,7 @@ export function mergeDays(days: DaySummary[], range: ReportRange, poolOrder: str
       avgRunMs: average(acc.runs.reduce((sum, run) => sum + run, 0), acc.runs.length),
       p95RunMs: p95(acc.runs),
       minutes: acc.minutes,
+      savedUsd: billing[id] === 'free' ? acc.minutes * HOSTED_USD_PER_MINUTE : 0,
     };
   });
   const jobs: JobRow[] = [...jobAcc.entries()]
@@ -168,6 +180,7 @@ export function mergeDays(days: DaySummary[], range: ReportRange, poolOrder: str
     .sort((a, b) => b.total - a.total || a.job.localeCompare(b.job));
   const all = [...poolAcc.values()];
   const runs = all.flatMap((acc) => acc.runs);
+  const savedUsd = poolRows.reduce((sum, row) => sum + row.savedUsd, 0);
 
   return {
     range,
@@ -180,6 +193,7 @@ export function mergeDays(days: DaySummary[], range: ReportRange, poolOrder: str
       failovers: all.reduce((sum, acc) => sum + acc.notStarted, 0),
       avgRunMs: average(runs.reduce((sum, run) => sum + run, 0), runs.length),
       minutes: all.reduce((sum, acc) => sum + acc.minutes, 0),
+      savedUsd,
     },
     days: range.days.map((day) => {
       const summary = byDay.get(day);
@@ -194,7 +208,7 @@ export function mergeDays(days: DaySummary[], range: ReportRange, poolOrder: str
 }
 
 /** The report straight from attempts: those inside the range, grouped by UTC day. */
-export function summarize(rows: AttemptRow[], range: ReportRange, poolOrder: string[]): PoolReport {
+export function summarize(rows: AttemptRow[], range: ReportRange, poolOrder: string[], billing: Billing = {}): PoolReport {
   const byDay = new Map<string, AttemptRow[]>();
   for (const row of rows) {
     if (row.createdAt < range.from || row.createdAt > range.to) continue;
@@ -203,5 +217,5 @@ export function summarize(rows: AttemptRow[], range: ReportRange, poolOrder: str
     if (list) list.push(row);
     else byDay.set(day, [row]);
   }
-  return mergeDays([...byDay].map(([day, dayRows]) => summarizeDay(day, dayRows)), range, poolOrder);
+  return mergeDays([...byDay].map(([day, dayRows]) => summarizeDay(day, dayRows)), range, poolOrder, billing);
 }

@@ -20,13 +20,15 @@ export type PoolRow = {
   p95RunMs: number | null;
   /** Runner minutes in the range, each started attempt rounded up to the minute as GitHub bills. */
   minutes: number;
+  /** List-price USD those minutes would cost if this pool were billed; only a free pool saves. */
+  savedUsd: number;
 };
 export type JobRow = { job: string; hits: Record<string, number>; total: number; successRate: number | null; timeouts: number; avgRunMs: number | null };
 
 export type PoolReport = {
   range: ReportRange;
   pools: string[];
-  totals: { attempts: number; undispatched: number; successRate: number | null; timeouts: number; failovers: number; avgRunMs: number | null; minutes: number };
+  totals: { attempts: number; undispatched: number; successRate: number | null; timeouts: number; failovers: number; avgRunMs: number | null; minutes: number; savedUsd: number };
   days: { day: string; total: number; hits: Record<string, number> }[];
   poolRows: PoolRow[];
   jobs: JobRow[];

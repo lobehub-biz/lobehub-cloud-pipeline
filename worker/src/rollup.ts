@@ -1,4 +1,4 @@
-import { pools, type Env } from './env';
+import { pools, poolBilling, type Env } from './env';
 import { mergeDays, rangeOf, summarize, summarizeDay, timedOut, utcDay, type AttemptRow, type DaySummary } from './poolReport';
 import type { PoolReport, RangeKey } from './reportTypes';
 import type { Attempt } from './scheduling';
@@ -109,7 +109,9 @@ export async function poolReport(env: Env, key: RangeKey, now = Date.now()): Pro
   if (cached) return JSON.parse(cached) as PoolReport;
 
   const range = rangeOf(key, now);
-  const order = pools(env).map((pool) => pool.id);
+  const config = pools(env);
+  const order = config.map((pool) => pool.id);
+  const billing = Object.fromEntries(config.map((pool) => [pool.id, poolBilling(pool)]));
   const budget: Budget = { reads: READ_BUDGET };
   const pending: string[] = [];
   let report: PoolReport;
@@ -122,7 +124,7 @@ export async function poolReport(env: Env, key: RangeKey, now = Date.now()): Pro
       if (read) rows.push(...read);
       else pending.push(day);
     }
-    report = summarize(rows, range, order);
+    report = summarize(rows, range, order, billing);
   } else {
     const done = await rolledUp(env);
     const summaries: DaySummary[] = [];
@@ -138,7 +140,7 @@ export async function poolReport(env: Env, key: RangeKey, now = Date.now()): Pro
       if (rows) summaries.push(summarizeDay(day, rows));
       else pending.push(day);
     }
-    report = mergeDays(summaries, range, order);
+    report = mergeDays(summaries, range, order, billing);
   }
 
   report.pending = pending;

@@ -57,7 +57,7 @@ const styles = stylex.create({
   body: { padding: `${space.s6} ${space.s6} ${space.s8}` },
   strip: {
     display: 'grid',
-    gridTemplateColumns: { default: 'repeat(6, minmax(0, 1fr))', [NARROW]: 'repeat(3, minmax(0, 1fr))' },
+    gridTemplateColumns: { default: 'repeat(7, minmax(0, 1fr))', [NARROW]: 'repeat(3, minmax(0, 1fr))' },
     marginBottom: space.s4,
     backgroundColor: colors.surface,
     borderWidth: 1,
@@ -127,6 +127,7 @@ const SERIES = [colors.series1, colors.series2, colors.series3];
 const series = (index: number) => SERIES[index % SERIES.length];
 const percent = (rate: number | null) => (rate == null ? '—' : rate === 1 ? '100%' : `${(rate * 100).toFixed(1)}%`);
 const time = (ms: number | null) => (ms == null ? '—' : dur(ms));
+const usd = (value: number) => `$${value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const shortDay = (day: string) => day.slice(5);
 
 async function load(range: RangeKey): Promise<PoolReport> {
@@ -224,6 +225,8 @@ function PoolCard(props: { row: PoolRow; index: number; weeks: number }) {
         <dd {...sx(styles.value)}>{time(props.row.p95RunMs)}</dd>
         <dt {...sx(styles.term)}>运行分钟</dt>
         <dd {...sx(styles.value)}>{props.row.minutes.toLocaleString('en-US')}</dd>
+        <dt {...sx(styles.term)}>省下</dt>
+        <dd {...sx(styles.value)}>{props.row.savedUsd ? usd(props.row.savedUsd) : '—'}</dd>
       </dl>
     </section>
   );
@@ -358,6 +361,7 @@ export default function ReportApp() {
                     [String(current().totals.failovers), '故障转移'],
                     [time(current().totals.avgRunMs), '平均运行'],
                     [String(current().totals.undispatched), '未派发'],
+                    [usd(current().totals.savedUsd), '省下'],
                   ].map(([value, label]) => (
                     <div {...sx(styles.stat)}>
                       <span {...sx(styles.statValue)}>{value}</span>

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mergeDays, rangeOf, summarize, summarizeDay, type AttemptRow } from './poolReport';
+import { HOSTED_USD_PER_MINUTE, mergeDays, rangeOf, summarize, summarizeDay, type AttemptRow } from './poolReport';
 
 const DAY = Date.parse('2026-12-24T00:00:00Z');
 const H = 3_600_000;
@@ -100,5 +100,17 @@ describe('pool report', () => {
     const merged = mergeDays([{ ...day, pools: { self: legacy as typeof day.pools.self } }], range, POOLS);
     expect(merged.poolRows[0].minutes).toBe(0);
     expect(merged.totals.minutes).toBe(0);
+  });
+
+  test('saved dollars come only from a free pool, at the list rate; an unlisted pool claims none', () => {
+    const report = summarize([
+      row({ pool: 'public', startedAt: DAY + H, finishedAt: DAY + H + 30_000 }),
+      row({ pool: 'self', startedAt: DAY + H, finishedAt: DAY + H + 30_000 }),
+      row({ pool: 'private', startedAt: DAY + H, finishedAt: DAY + H + 80_000 }),
+    ], range, POOLS, { self: 'own', public: 'free', private: 'paid' });
+    expect(report.poolRows.map((p) => p.minutes)).toEqual([1, 1, 2]);
+    expect(report.poolRows.map((p) => p.savedUsd)).toEqual([0, HOSTED_USD_PER_MINUTE, 0]);
+    expect(report.totals.savedUsd).toBe(HOSTED_USD_PER_MINUTE);
+    expect(summarize([row({ pool: 'public', startedAt: DAY + H, finishedAt: DAY + H + 30_000 })], range, POOLS).totals.savedUsd).toBe(0);
   });
 });

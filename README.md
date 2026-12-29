@@ -28,8 +28,11 @@ Where a job runs is chosen per dispatch, from the `POOLS` variable; `DEFAULT_POO
 workflow plus the `runs-on` labels it accepts:
 
 ```toml
-POOLS = '[{"id":"self","repo":"lobehub-biz/lobehub-cloud","weight":12,"runsOn":["self-hosted","lobehub-cloud-ci"]},{"id":"public","repo":"lobehub-biz/lobehub-cloud-pipeline","weight":9,"runsOn":["ubuntu-latest"]},{"id":"private","repo":"lobehub-biz/lobehub-cloud","weight":1,"runsOn":["ubuntu-latest"]}]'
+POOLS = '[{"id":"self","repo":"lobehub-biz/lobehub-cloud","weight":12,"runsOn":["self-hosted","lobehub-cloud-ci"],"billing":"own"},{"id":"public","repo":"lobehub-biz/lobehub-cloud-pipeline","weight":9,"runsOn":["ubuntu-latest"],"billing":"free"},{"id":"private","repo":"lobehub-biz/lobehub-cloud","weight":1,"runsOn":["ubuntu-latest"],"billing":"paid"}]'
 ```
+
+`billing` says who pays for a minute there (`free` = a public repository's hosted minutes, `paid` =
+a private repository's, `own` = self-hosted); a pool without it claims no saving.
 
 `lobehub-cloud` carries its own `relay-build.yml`; the public orchestration repo stays as the free
 pool. `repository_dispatch` only runs workflows on the default branch, so a pool repo without the
@@ -55,7 +58,10 @@ share per pool per UTC day, each pool's success rate, timeouts, unclaimed attemp
 and run times, runner minutes per pool, and which pool each job landed on. Minutes count each attempt
 that reached a runner, rounded up to the whole minute the way GitHub bills a job — a pool is a
 repository, so its minutes are what GitHub counts against that repository; a self-hosted pool's
-minutes cost nothing. Each record carries its report fields as R2 metadata, so a day reads in one
+minutes cost nothing. Minutes on a `free` pool also carry a `savedUsd` at GitHub's list price
+(`HOSTED_USD_PER_MINUTE`), derived on read and never stored: the included private-repo minutes are
+not deducted, so it is an upper bound, and the day free public minutes stop being free is one edit.
+Each record carries its report fields as R2 metadata, so a day reads in one
 listing; the daily prune writes a finished day to `rollups/attempts/YYYY-MM-DD.json` (up to three a
 run) and the report reads that afterwards.
 
