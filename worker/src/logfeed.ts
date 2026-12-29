@@ -1,5 +1,6 @@
 import type { Env } from './env';
 import { jobSpecs } from './jobs';
+import { logPath, pkey, type Project } from './project';
 
 const PLAIN = 'text/plain; charset=utf-8';
 
@@ -12,28 +13,29 @@ const QUEUED = 'The job has not written any output yet — it is still queued. R
 /**
  * The machine view of a run: what an agent reads instead of the Access-walled page.
  *
- * `/log/<sha>` lists the jobs with their signed text URLs, `/log/<sha>/<job>` returns one log.
+ * `/log/<project>/<sha>` lists the jobs with their signed text URLs, `/log/<project>/<sha>/<job>`
+ * returns one log.
  * Both live on the relay host, which Access does not cover, so a plain `curl` works.
  */
-export async function logList(sha: string, signed: string, env: Env): Promise<Response> {
+export async function logList(project: Project, sha: string, signed: string, env: Env): Promise<Response> {
   const jobs: { id: string; name: string; state: string; url: string }[] = [];
 
   for (const spec of await jobSpecs(env)) {
-    const key = await env.KV.get(`runkey:${sha}:${spec.id}`);
-    const state = (await env.KV.get(`result:${sha}:${spec.id}`)) ?? 'pending';
+    const key = await env.KV.get(pkey(project, 'runkey', sha, spec.id));
+    const state = (await env.KV.get(pkey(project, 'result', sha, spec.id))) ?? 'pending';
     jobs.push({
       id: spec.id,
       name: spec.name ?? spec.id,
       state,
-      url: key ? `/log/${sha}/${spec.id}?${signed}` : '',
+      url: key ? `${logPath(project, sha, spec.id)}?${signed}` : '',
     });
   }
 
   return Response.json({ sha, jobs }, { headers: { 'x-robots-tag': 'noindex' } });
 }
 
-export async function logFeed(sha: string, job: string, tail: number | null, env: Env): Promise<Response> {
-  const key = await env.KV.get(`runkey:${sha}:${job}`);
+export async function logFeed(project: Project, sha: string, job: string, tail: number | null, env: Env): Promise<Response> {
+  const key = await env.KV.get(pkey(project, 'runkey', sha, job));
   if (!key) return new Response('no such job in this run\n', { status: 404 });
 
   const object = await env.LOGS.get(key);

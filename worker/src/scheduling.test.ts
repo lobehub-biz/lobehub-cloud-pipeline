@@ -34,7 +34,7 @@ const spec = { id: 'pr-gates', name: 'PR Gates', repo: 'org/private' };
 beforeEach(() => {
   dispatches = []; createdChecks = []; prClosed = false; prVersion = 1; prSequence = 0; kv = new Map(); objects = new Map(); queue = []; state = emptyState(); patches = []; failPatch = false;
   env = {
-    POOLS: JSON.stringify(config), RELAY_SECRET: 'test-secret', VIEWER_BASE: 'https://ci.test',
+    POOLS: JSON.stringify(config), RELAY_SECRET: 'test-secret', VIEWER_BASE: 'https://ci.test', PRIVATE_REPO: 'org/private',
     KV: { get: async (key: string) => kv.get(key) ?? null, put: async (key: string, value: string) => { kv.set(key, value); } },
     LOGS: { put: async (key: string, body: string) => { objects.set(key, body); } },
     WATCHDOG: { send: async (body: any, options: any) => { queue.push({ body, options }); } },
@@ -60,7 +60,7 @@ beforeEach(() => {
   }) as typeof fetch;
 });
 afterEach(() => { globalThis.fetch = originalFetch; });
-const key = () => kv.get('runkey:abc123:pr-gates')!;
+const key = () => kv.get('private:runkey:abc123:pr-gates')!;
 async function call(path: string, logKey = key(), params: Record<string, string> = {}) {
   const url = new URL(`https://ci.test/${path}/${logKey}`);
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
@@ -116,7 +116,7 @@ test('time waiting for pool capacity does not consume runner initialization grac
   await startJob(env, 1, spec, run);
   await startJob(env, 1, { ...spec, id: 'occupant' }, run);
   await startJob(env, 1, { ...spec, id: 'queued' }, run);
-  const queuedKey = kv.get('runkey:abc123:queued')!;
+  const queuedKey = kv.get('private:runkey:abc123:queued')!;
   const attempt = JSON.parse(kv.get(`attempt:${queuedKey}`)!);
   attempt.createdAt = Date.now() - 10 * 60_000;
   kv.set(`attempt:${queuedKey}`, JSON.stringify(attempt));
@@ -124,7 +124,7 @@ test('time waiting for pool capacity does not consume runner initialization grac
   const probe = queue.find((item) => item.body.kind === 'probe' && item.body.key === queuedKey).body;
   await handleWatchdog(env, probe);
   await handleWatchdog(env, probe);
-  expect(kv.get('runkey:abc123:queued')).toBe(queuedKey);
+  expect(kv.get('private:runkey:abc123:queued')).toBe(queuedKey);
   expect(dispatches).toHaveLength(3);
   expect(JSON.parse(kv.get(`attempt:${queuedKey}`)!).dispatchedAt).toBeGreaterThan(attempt.createdAt + 9 * 60_000);
 });
@@ -147,7 +147,7 @@ describe('relay lifecycle', () => {
     }) as typeof env.LOGS.put;
     await expect(startJob(env, 1, spec, run)).rejects.toThrow('R2 unavailable');
     await startJob(env, 1, spec, run);
-    const slot = state.slots['abc123:pr-gates'];
+    const slot = state.slots['private:abc123:pr-gates'];
     expect(slot.until - Date.now()).toBeGreaterThan(60_000);
     await handleWatchdog(env, queue.find((item) => item.body.kind === 'probe').body);
     expect(dispatches).toHaveLength(1);
@@ -159,7 +159,7 @@ describe('relay lifecycle', () => {
     expect(state.leases).toHaveLength(1);
   });
   test('queued starts for an older PR head are ignored', async () => {
-    kv.set('head:12', 'new-sha');
+    kv.set('private:head:12', 'new-sha');
     await startJob(env, 1, spec, run);
     expect(dispatches).toHaveLength(0);
     expect(patches).toHaveLength(0);
@@ -183,7 +183,7 @@ describe('relay lifecycle', () => {
     const put = env.KV.put;
     let fail = true;
     env.KV.put = (async (k: string, value: string, options: any) => {
-      if (k === 'runkey:abc123:pr-gates' && value !== old && fail) { fail = false; throw new Error('KV unavailable'); }
+      if (k === 'private:runkey:abc123:pr-gates' && value !== old && fail) { fail = false; throw new Error('KV unavailable'); }
       return put.call(env.KV, k, value, options);
     }) as typeof env.KV.put;
     await expect(handleWatchdog(env, queue.find((item) => item.body.kind === 'probe').body)).rejects.toThrow('KV unavailable');
@@ -214,7 +214,7 @@ describe('relay lifecycle', () => {
     expect((await call('done', key(), { run: 'https://github.com/org/private/actions/runs/123', result: 'failure' })).status).toBe(200);
     expect(patches.at(-1)?.url).toBe(id);
     expect(patches.at(-1)?.body.conclusion).toBe('failure');
-    expect(kv.get('done:abc123:pr-gates')).toBe(key());
+    expect(kv.get('private:done:abc123:pr-gates')).toBe(key());
     const record = JSON.parse([...objects.values()][0]);
     expect(record).toMatchObject({ pool: 'self', runner: 'self-1', result: 'failure', checkId: nextId });
     expect(state.failures.self).toBeUndefined();
@@ -224,10 +224,10 @@ describe('relay lifecycle', () => {
     await call('started', key(), { run: 'run1' });
     failPatch = true;
     await expect(call('done', key(), { run: 'run1', result: 'success' })).rejects.toThrow('check update failed');
-    expect(kv.get('done:abc123:pr-gates')).toBeUndefined();
+    expect(kv.get('private:done:abc123:pr-gates')).toBeUndefined();
     failPatch = false;
     await handleWatchdog(env, queue.find((item) => !item.body.kind).body);
-    expect(kv.get('done:abc123:pr-gates')).toBe(key());
+    expect(kv.get('private:done:abc123:pr-gates')).toBe(key());
     expect(dispatches).toHaveLength(1);
   });
   test('a queued job migrates once and stale messages or workflow results cannot affect its replacement', async () => {
@@ -279,7 +279,7 @@ describe('relay lifecycle', () => {
 
 test('legacy executor completion repairs only its current relay check using the relay App', async () => {
   const legacyKey = 'logs/pr-gates/abc123-old';
-  kv.set('runkey:abc123:pr-gates', legacyKey);
+  kv.set('private:runkey:abc123:pr-gates', legacyKey);
   const originalGet = env.KV.get;
   env.PRIVATE_REPO = 'org/private';
   env.KV.get = (async (k: string, type: string) => k === 'jobs' && type === 'json' ? [spec] : originalGet.call(env.KV, k)) as typeof env.KV.get;
@@ -295,17 +295,17 @@ test('legacy executor completion repairs only its current relay check using the 
   expect(patches).toHaveLength(1);
   expect(patches[0].url).toEndWith('/check-runs/100');
   expect(patches[0].body.conclusion).toBe('failure');
-  expect(kv.get('done:abc123:pr-gates')).toBe(legacyKey);
+  expect(kv.get('private:done:abc123:pr-gates')).toBe(legacyKey);
 });
 
 
 test('legacy jobs without a reported result still fail at their watchdog deadline', async () => {
   const legacyKey = 'logs/pr-gates/abc123-old';
-  kv.set('runkey:abc123:pr-gates', legacyKey);
+  kv.set('private:runkey:abc123:pr-gates', legacyKey);
   await handleWatchdog(env, { ...run, job: spec.id, name: spec.name, repo: spec.repo, key: legacyKey, tries: 0 });
   expect(patches[0].body.conclusion).toBe('failure');
-  expect(kv.get('result:abc123:pr-gates')).toBe('failure');
-  expect(kv.get('done:abc123:pr-gates')).toBe(legacyKey);
+  expect(kv.get('private:result:abc123:pr-gates')).toBe('failure');
+  expect(kv.get('private:done:abc123:pr-gates')).toBe(legacyKey);
 });
 
 
@@ -317,7 +317,7 @@ test('a rerun finishes the prior acknowledged-by-executor result before replacin
   await expect(call('done', old, { run: 'run1', result: 'success' })).rejects.toThrow('check update failed');
   failPatch = false;
   await cancelAttempt(env, old);
-  expect(kv.get('done:abc123:pr-gates')).toBe(old);
+  expect(kv.get('private:done:abc123:pr-gates')).toBe(old);
   expect(patches.at(-1)?.body.conclusion).toBe('success');
   await startJob(env, 1, spec, run, true);
   expect(key()).not.toBe(old);
@@ -442,7 +442,7 @@ test('a close worker interrupted by reopening cannot cancel the new same-SHA att
   let interleave = false;
   env.KV.get = (async (k: string, type: string) => {
     if (k === 'jobs' && type === 'json') return [spec, second];
-    if (interleave && k === 'runkey:abc123:pr-scope') {
+    if (interleave && k === 'private:runkey:abc123:pr-scope') {
       interleave = false;
       prClosed = false;
       prVersion = 2;
@@ -457,7 +457,7 @@ test('a close worker interrupted by reopening cannot cancel the new same-SHA att
   interleave = true;
   const { cancelClosedPr } = await import('./closedPr');
   await cancelClosedPr(env, 'org/private', 12, run.sha, 1, 1);
-  const freshKey = kv.get('runkey:abc123:pr-scope')!;
+  const freshKey = kv.get('private:runkey:abc123:pr-scope')!;
   const fresh = JSON.parse(kv.get(`attempt:${freshKey}`)!);
   expect(fresh.generation).toBe('reopened:delivery-2');
   expect(fresh.result).toBeUndefined();
@@ -470,14 +470,14 @@ test('every attempt of a job is indexed for the run page, migrations included', 
   const first = key();
   ageDispatch(first, 300);
   await handleWatchdog(env, queue.find((item) => item.body.kind === 'probe').body);
-  expect(JSON.parse(kv.get('attempts:abc123:pr-gates')!)).toEqual([first, key()]);
+  expect(JSON.parse(kv.get('private:attempts:abc123:pr-gates')!)).toEqual([first, key()]);
 });
 
 test('a scope-skipped success is remembered without changing the check conclusion', async () => {
   await startJob(env, 1, spec, run);
   await call('started', key(), { run: 'run1' });
   await call('done', key(), { run: 'run1', result: 'success', skipped: '1' });
-  expect(kv.get('skipped:abc123:pr-gates')).toBe(key());
+  expect(kv.get('private:skipped:abc123:pr-gates')).toBe(key());
   expect(patches.filter((patch) => patch.body.conclusion).map((patch) => patch.body.conclusion)).toEqual(['success']);
 });
 

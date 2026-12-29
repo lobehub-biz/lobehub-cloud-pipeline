@@ -9,11 +9,12 @@ export class PoolBoard extends DurableObject<Env> {
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const key = url.searchParams.get('key') ?? '';
+    const project = url.searchParams.get('project') ?? '';
     if (['/pr-open', '/pr-close', '/pr-status', '/pr-observe'].includes(url.pathname)) {
       const pr = url.searchParams.get('pr');
       if (!pr || !/^\d+$/.test(pr)) return new Response('PR required', { status: 400 });
       return this.ctx.storage.transaction(async (storage) => {
-        const key = `pr:${pr}`;
+        const key = `pr:${project}:${pr}`;
         const current = await storage.get<PrState>(key);
         if (url.pathname === '/pr-observe') {
           const observed = observePr(current);
@@ -38,7 +39,7 @@ export class PoolBoard extends DurableObject<Env> {
       if (closed) state.closed[key] = closed;
       if (terminal) state.results[key] = terminal;
       const pr = Number(url.searchParams.get('pr') ?? state.leases.find((lease) => lease.key === key)?.pr ?? 0);
-      const prState = pr ? await storage.get<PrState>(`pr:${pr}`) : undefined;
+      const prState = pr ? await storage.get<PrState>(`pr:${project}:${pr}`) : undefined;
       if (prState?.closed && url.pathname === '/take') return { pool: null, pools: [] };
       if (prState?.closed && url.pathname === '/start') return { accepted: false };
       const requiredVersion = url.searchParams.get('closedVersion');

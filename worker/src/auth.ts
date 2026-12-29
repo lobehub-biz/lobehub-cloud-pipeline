@@ -1,5 +1,6 @@
 import { logSignature, timingSafeEqual } from './crypto';
 import type { Env } from './env';
+import { runMessage, soleProject, type Project } from './project';
 
 /**
  * Who may read a run, a log or an archive: whoever holds a signature for it, or whoever Cloudflare
@@ -68,6 +69,16 @@ export async function signatureValid(message: string, url: URL, env: Env): Promi
 
 export async function readAllowed(request: Request, url: URL, env: Env, message: string): Promise<boolean> {
   return (await signatureValid(message, url, env)) || (await verifyAccess(request, env));
+}
+
+/**
+ * A link to a run of one project. A link signed before projects were named (`run/<sha>`) still opens
+ * for the one project that existed then: same secret, same commit, nothing widened.
+ */
+export async function runAllowed(request: Request, url: URL, env: Env, project: Project, sha: string): Promise<boolean> {
+  if (await signatureValid(runMessage(project, sha), url, env)) return true;
+  if (project.id === soleProject(env).id && await signatureValid(`run/${sha}`, url, env)) return true;
+  return verifyAccess(request, env);
 }
 
 /** What a browser gets for a dead link: where to find a live one, not a bare status line. */

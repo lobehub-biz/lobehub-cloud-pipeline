@@ -1,6 +1,7 @@
 import type { Env, JobSpec } from './env';
 import { createCheckRetrying, installToken } from './github';
 import { shouldSkip } from './scope';
+import { pkey, projectOf } from './project';
 
 /** Skipped required checks still get an explicit terminal result, without a runner or installation. */
 export async function planJobs(env: Env, specs: JobSpec[], sha: string, files: string[] | null, installationId?: number): Promise<JobSpec[]> {
@@ -15,7 +16,7 @@ export async function planJobs(env: Env, specs: JobSpec[], sha: string, files: s
       externalId: `scope:${sha}:${spec.id}`, status: 'completed', conclusion: 'skipped',
       title: `${spec.id} skipped`, summary: reason,
     });
-    await env.KV.put(`result:${sha}:${spec.id}`, 'skipped', { expirationTtl: 7 * 86_400 });
+    await env.KV.put(pkey(projectOf(spec.repo), 'result', sha, spec.id), 'skipped', { expirationTtl: 7 * 86_400 });
   }
   return selected;
 }

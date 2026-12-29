@@ -193,7 +193,9 @@ export async function closeCheck(
   );
   const runs = ((await found.json()) as { check_runs?: { details_url?: string; id: number; app: { id: number } }[] }).check_runs ?? [];
   const owned = runs.filter((run) => run.app.id === Number(env.APP_ID));
-  const own = match ? owned.find((run) => run.details_url?.includes(match) || run.details_url?.includes(`/r/${sha}`)) : owned[0];
+  // The details link carries the sha last, with or without a project segment: `/r/<project>/<sha>?…`.
+  const ours = (url?: string) => new RegExp(`/r/(?:[^/?#]+/)?${sha}(?:[?#]|$)`).test(url ?? '');
+  const own = match ? owned.find((run) => run.details_url?.includes(match) || ours(run.details_url)) : owned[0];
   const id = own?.id;
   const body = JSON.stringify({
     name,

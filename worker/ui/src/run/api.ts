@@ -9,7 +9,7 @@ export function withQuery(path: string, extra = '') {
 }
 
 export function runUrl() {
-  return `${location.origin}/r/${BOOT.sha}${BOOT.query}`;
+  return `${location.origin}/r/${BOOT.project}/${BOOT.sha}${BOOT.query}`;
 }
 
 export function lineUrl(job: string, line?: number) {
@@ -37,10 +37,10 @@ async function act(path: string, extra: string, ok: (body: any) => string) {
 }
 
 export function rerun(mode: 'failed' | 'all' | 'job', job?: string) {
-  return act(`/rerun/${BOOT.sha}`, `mode=${mode}${job ? `&job=${encodeURIComponent(job)}` : ''}`, (body) =>
+  return act(`/rerun/${BOOT.project}/${BOOT.sha}`, `mode=${mode}${job ? `&job=${encodeURIComponent(job)}` : ''}`, (body) =>
     `已重跑 ${body.started} 个任务${body.cancelled ? `（先取消了 ${body.cancelled} 个进行中的）` : ''}`);
 }
 
 export function cancelJobs(job: string) {
-  return act(`/cancel/${BOOT.sha}`, `job=${encodeURIComponent(job)}`, (body) => `已取消 ${body.cancelled} 个任务的 check`);
+  return act(`/cancel/${BOOT.project}/${BOOT.sha}`, `job=${encodeURIComponent(job)}`, (body) => `已取消 ${body.cancelled} 个任务的 check`);
 }
