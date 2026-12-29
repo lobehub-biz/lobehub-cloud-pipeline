@@ -1,6 +1,6 @@
 import type { Env } from './env';
-import { jobSpecs } from './jobs';
 import { pkey, runPath, soleProject } from './project';
+import { projectJobs } from './projects';
 import { installToken } from './github';
 
 /** Close only the latest relay-owned check with a terminal result recorded for its current key. */
@@ -12,7 +12,7 @@ export async function reconcile(env: Env, sha: string, apply = false, override?:
   if (!response.ok) throw new Error(`reconciliation lookup failed (${response.status})`);
   const { check_runs: checks } = await response.json() as { check_runs: { id: number; name: string; status: string; external_id?: string; app: { slug: string }; details_url?: string }[] };
   const changes: { job: string; checkId: number; result: string; key: string; applied: boolean }[] = [];
-  for (const spec of await jobSpecs(env)) {
+  for (const spec of await projectJobs(env, project.repo)) {
     const key = await env.KV.get(pkey(project, 'runkey', sha, spec.id));
     if (!key) continue;
     const result = override?.key === key ? override.result : await env.KV.get(pkey(project, 'result', sha, spec.id));

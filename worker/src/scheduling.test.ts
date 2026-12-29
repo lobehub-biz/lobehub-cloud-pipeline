@@ -389,6 +389,27 @@ test('a stale close delivery cannot close a reopened PR', async () => {
 });
 
 
+test('a repository listed in the project table runs its own jobs; one that is not listed is ignored', async () => {
+  env.GH_WEBHOOK_SECRET = 'webhook-fixture';
+  const projects = [{ repo: 'org/private' }, { repo: 'org/lobot', dailyCap: 1, pools: ['public'], jobs: [{ id: 'build', name: 'Build app bundle', repo: 'org/lobot' }] }];
+  const get = env.KV.get;
+  env.KV.get = (async (k: string, type: string) => (k === 'projects' ? (type === 'json' ? projects : JSON.stringify(projects)) : get.call(env.KV, k, type))) as typeof env.KV.get;
+  globalThis.fetch = (async (url: any) => Response.json(String(url).includes('/files?') ? [] : {
+    state: 'open', updated_at: new Date().toISOString(), head: { sha: run.sha }, changed_files: 0,
+  })) as typeof fetch;
+  const deliver = async (repo: string) => {
+    const payload = JSON.stringify({ action: 'opened', repository: { full_name: repo }, installation: { id: 1 },
+      pull_request: { number: 3, draft: false, head: { sha: run.sha, ref: 'feat/x' }, base: { ref: 'main', sha: 'base' } } });
+    return worker.fetch(new Request('https://ci.test/webhook', { method: 'POST', body: payload, headers: {
+      'x-github-event': 'pull_request', 'x-hub-signature-256': `sha256=${await hmac(payload, env.GH_WEBHOOK_SECRET)}`,
+    } }), env);
+  };
+  expect((await deliver('lobehub-biz/unlisted')).status).toBe(204);
+  expect((await deliver('org/lobot')).status).toBe(202);
+  expect(queue.filter((item) => item.body.kind === 'start').map((item) => item.body.job)).toEqual(['build']);
+  expect(queue.find((item) => item.body.kind === 'ensure').body.specs.map((job: any) => job.id)).toEqual(['build']);
+});
+
 test('a reopened PR at the same SHA gets one fresh generation despite duplicate deliveries', async () => {
   await startJob(env, 1, spec, run);
   const old = key();

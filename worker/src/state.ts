@@ -1,9 +1,9 @@
 import { logSignature } from './crypto';
 import { STARTUP_GRACE_SECONDS, type Env } from './env';
-import { jobSpecs } from './jobs';
 import { LINK_TTL } from './links';
 import { attemptKeys, prMeta } from './records';
 import { logPath, pkey, runMessage, type Project } from './project';
+import { projectJobs } from './projects';
 import type { JobResult, JobState, RunState } from './runTypes';
 import { boardCall, type Attempt } from './scheduling';
 
@@ -32,7 +32,7 @@ export async function runState(project: Project, sha: string, env: Env, now = Da
   const runSig = await sign(runMessage(project, sha));
   const prs: number[] = [];
 
-  const jobs = await Promise.all((await jobSpecs(env)).map(async (spec): Promise<JobState> => {
+  const jobs = await Promise.all((await projectJobs(env, project.repo)).map(async (spec): Promise<JobState> => {
     const [key, stored, skippedKey, keys] = await Promise.all([
       env.KV.get(pkey(project, 'runkey', sha, spec.id)),
       env.KV.get(pkey(project, 'result', sha, spec.id)),
