@@ -23,7 +23,7 @@ export { jobs };
 let poll = 0;
 export async function refresh() {
   try {
-    const res = await fetch(withQuery(`/r/${BOOT.sha}/state`), { cache: 'no-store' });
+    const res = await fetch(withQuery(`/r/${BOOT.project}/${BOOT.sha}/state`), { cache: 'no-store' });
     if (!res.ok) throw new Error(`state ${res.status}`);
     setState(await res.json());
     setError(null);

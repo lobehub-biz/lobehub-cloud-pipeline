@@ -1,5 +1,5 @@
 import { cancel, rerun } from './actions';
-import { expiredPage, readAllowed, verifyAccess } from './auth';
+import { expiredPage, readAllowed, runAllowed, verifyAccess } from './auth';
 import { hmac, logSignature, timingSafeEqual, verifyGithub } from './crypto';
 import { LABEL, ENSURE_SECONDS, type Env, type JobSpec, type WatchdogMessage } from './env';
 import { closeCheck, installToken } from './github';
@@ -8,6 +8,7 @@ import { changedFiles } from './scope';
 import { planJobs } from './planning';
 import { cancelClosedPr, cancellationState } from './closedPr';
 import { jobSpecs } from './jobs';
+import { parseRunPath, pkey, projectOf, runMessage, soleProject, type Project } from './project';
 import { logFeed, logList } from './logfeed';
 import { runLink } from './links';
 import { prune } from './prune';
@@ -55,16 +56,15 @@ export default {
     if (url.pathname.startsWith('/v/')) return view(url, env, request);
     if (url.pathname === '/pools') return pools(url, env, request);
     if (url.pathname === '/pools/state') return poolsState(url, env, request);
-    if (/^\/r\/[^/]+\/state$/.test(url.pathname)) return state(url, env, request);
-    if (url.pathname.startsWith('/r/')) return run(url, env, request);
+    if (url.pathname.startsWith('/r/')) return runRoute(url, env, request);
     if (url.pathname.startsWith('/rerun/') && request.method === 'POST') return rerun(url, request, env);
     if (url.pathname.startsWith('/cancel/') && request.method === 'POST') return cancel(url, request, env);
     if (url.pathname.startsWith('/reconcile/') && request.method === 'POST') {
-      const sha = url.pathname.slice('/reconcile/'.length);
+      const target = parseRunPath(url.pathname.slice('/reconcile/'.length), env);
       const exp = Number(url.searchParams.get('exp') ?? 0);
-      const signed = sha && exp > Date.now() / 1000 && timingSafeEqual(await logSignature(`run/${sha}`, exp, env.RELAY_SECRET), url.searchParams.get('sig') ?? '');
-      if (!signed && !(await verifyAccess(request, env))) return text('not authorized', 403);
-      return json({ changes: await reconcile(env, sha, url.searchParams.get('apply') === 'true') });
+      const signed = target && exp > Date.now() / 1000 && timingSafeEqual(await logSignature(runMessage(target.project, target.sha), exp, env.RELAY_SECRET), url.searchParams.get('sig') ?? '');
+      if (!target || (!signed && !(await verifyAccess(request, env)))) return text('not authorized', 403);
+      return json({ changes: await reconcile(env, target.sha, url.searchParams.get('apply') === 'true') });
     }
     if (url.pathname === '/prune' && request.method === 'POST') return pruned(url, env);
     if (url.pathname.startsWith('/log/')) return logRoute(url, env, request);
@@ -106,14 +106,15 @@ export default {
       // The checks themselves: a push whose event was dropped leaves a red commit with no run behind
       // it, which no timeout can reach because nothing opened a check.
       if (body.kind === 'ensure') {
-        if ((body.pr && (await boardPr(env, 'pr-status', body.pr)).closed) || (!body.generation && await env.KV.get(`cancel:${sha}:`))) {
+        const project = projectOf(body.repo);
+        if ((body.pr && (await boardPr(env, project, 'pr-status', body.pr)).closed) || (!body.generation && await env.KV.get(pkey(project, 'cancel', sha, '')))) {
           message.ack();
           continue;
         }
 
         const missing: JobSpec[] = [];
         for (const spec of body.specs ?? await jobSpecs(env)) {
-          const key = await env.KV.get(`runkey:${sha}:${spec.id}`);
+          const key = await env.KV.get(pkey(project, 'runkey', sha, spec.id));
           const attempt = key && body.generation ? await env.KV.get(`attempt:${key}`) : null;
           if (!key || (body.generation && (!attempt || JSON.parse(attempt).generation !== body.generation))) missing.push(spec);
         }
@@ -143,7 +144,8 @@ export default {
   },
 };
 
-const boardPr = (env: Env, action: string, pr: number, version?: string) => boardCall(env, action, '', { pr: String(pr), ...(version ? { version } : {}) });
+const boardPr = (env: Env, project: Project, action: string, pr: number, version?: string) =>
+  boardCall(env, action, '', { pr: String(pr), project: project.id, ...(version ? { version } : {}) });
 
 const empty = () => new Response(null, { status: 204 });
 
@@ -155,54 +157,55 @@ async function webhook(request: Request, env: Env): Promise<Response> {
 
   const event = request.headers.get('x-github-event');
   const body = JSON.parse(raw) as Record<string, any>;
-  if (event !== 'pull_request' || body.repository?.full_name !== env.PRIVATE_REPO) return empty();
+  const project = soleProject(env);
+  if (event !== 'pull_request' || body.repository?.full_name !== project.repo) return empty();
   const pr = body.pull_request;
-  if (!pr || pr.base?.ref !== 'main' || (!startsRun(event, body, env.PRIVATE_REPO) && body.action !== 'closed')) return empty();
-  const pullToken = await installToken(env, env.PRIVATE_REPO, { pull_requests: 'read' }, body.installation?.id);
-  const observation = await boardPr(env, 'pr-observe', pr.number);
-  const lookup = await fetch(`https://api.github.com/repos/${env.PRIVATE_REPO}/pulls/${pr.number}`, {
+  if (!pr || pr.base?.ref !== 'main' || (!startsRun(event, body, project.repo) && body.action !== 'closed')) return empty();
+  const pullToken = await installToken(env, project.repo, { pull_requests: 'read' }, body.installation?.id);
+  const observation = await boardPr(env, project, 'pr-observe', pr.number);
+  const lookup = await fetch(`https://api.github.com/repos/${project.repo}/pulls/${pr.number}`, {
     headers: { authorization: `Bearer ${pullToken}`, 'user-agent': 'lobehub-cloud-relay', accept: 'application/vnd.github+json' },
   });
   if (!lookup.ok) throw new Error(`PR state lookup failed (${lookup.status})`);
   const current = await lookup.json() as { state: string; updated_at: string; changed_files: number; head: { sha: string } };
   const version = String(observation.version);
   if (current.state === 'closed') {
-    await boardPr(env, 'pr-close', pr.number, version);
-    await env.WATCHDOG.send({ kind: 'closed-pr', closeVersion: observation.version, job: '', repo: env.PRIVATE_REPO, sha: current.head.sha, pr: pr.number, key: '', tries: 0, installationId: body.installation?.id });
+    await boardPr(env, project, 'pr-close', pr.number, version);
+    await env.WATCHDOG.send({ kind: 'closed-pr', closeVersion: observation.version, job: '', repo: project.repo, sha: current.head.sha, pr: pr.number, key: '', tries: 0, installationId: body.installation?.id });
     return text('', 202);
   }
   // Ignore stale close/push deliveries; current GitHub state decides which generation may run.
   if (body.action === 'closed' || current.head.sha !== pr.head.sha) return empty();
-  await boardPr(env, 'pr-open', pr.number, version);
+  await boardPr(env, project, 'pr-open', pr.number, version);
 
   const sha: string = pr.head.sha;
 
   // One counter per day, and one count per commit: GitHub redelivers the same event (opened, then
   // synchronize within seconds) and a redelivery must not spend the budget twice.
   const day = new Date().toISOString().slice(0, 10);
-  const seen = `quota_seen:${sha}`;
+  const seen = pkey(project, 'quota_seen', sha);
   if (!(await env.KV.get(seen))) {
-    const used = Number((await env.KV.get(`quota:${day}`)) ?? 0);
+    const used = Number((await env.KV.get(pkey(project, 'quota', day))) ?? 0);
     if (used >= Number(env.DAILY_CAP)) return text('daily cap reached', 429);
-    await env.KV.put(`quota:${day}`, String(used + 1), { expirationTtl: 172_800 });
+    await env.KV.put(pkey(project, 'quota', day), String(used + 1), { expirationTtl: 172_800 });
     await env.KV.put(seen, '1', { expirationTtl: 172_800 });
   }
 
   // A push to the same PR supersedes the previous commit. Its checks are closed here, so the
   // watchdog never has to call a cancelled job stuck.
-  const previous = await env.KV.get(`head:${pr.number}`);
+  const previous = await env.KV.get(pkey(project, 'head', pr.number));
   if (previous && previous !== pr.head.sha) {
     const specs = await jobSpecs(env);
     await cancelStale(env, body.installation?.id, specs, body.repository.full_name, previous);
   }
-  await env.KV.put(`head:${pr.number}`, pr.head.sha, { expirationTtl: 7 * 86_400 });
+  await env.KV.put(pkey(project, 'head', pr.number), pr.head.sha, { expirationTtl: 7 * 86_400 });
   await rememberPr(env, pr.number, { title: pr.title, headRef: pr.head?.ref, author: pr.user?.login });
 
   const generation = ['reopened', 'labeled'].includes(body.action) ? `${body.action}:${request.headers.get('x-github-delivery') ?? pr.updated_at ?? current.updated_at}` : undefined;
   const number: number = pr.number;
   const base: string = pr.base.ref;
-  if (body.installation?.id) await env.KV.put('installation', String(body.installation.id));
-  const files = body.action === 'labeled' && body.label?.name === LABEL ? null : await changedFiles(env.PRIVATE_REPO, number, pullToken, current.changed_files);
+  if (body.installation?.id) await env.KV.put(pkey(project, 'installation'), String(body.installation.id));
+  const files = body.action === 'labeled' && body.label?.name === LABEL ? null : await changedFiles(project.repo, number, pullToken, current.changed_files);
   const specs = await planJobs(env, await jobSpecs(env), sha, files, body.installation?.id);
 
   await Promise.all(
@@ -243,13 +246,14 @@ async function webhook(request: Request, env: Env): Promise<Response> {
  */
 async function cancelStale(env: Env, installationId: number | undefined, specs: JobSpec[], repo: string, sha: string) {
   const checks = await installToken(env, repo, { checks: 'write' }, installationId);
+  const project = projectOf(repo);
 
   for (const spec of specs) {
     const job = spec.id;
-    const key = await env.KV.get(`runkey:${sha}:${job}`);
+    const key = await env.KV.get(pkey(project, 'runkey', sha, job));
     if (key && (await cancelAttempt(env, key))) continue;
-    if (await env.KV.get(`done:${sha}:${job}`)) continue;
-    await env.KV.put(`cancel:${sha}:${job}`, '1', { expirationTtl: 86_400 });
+    if (await env.KV.get(pkey(project, 'done', sha, job))) continue;
+    await env.KV.put(pkey(project, 'cancel', sha, job), '1', { expirationTtl: 86_400 });
     await closeCheck(env, checks, spec.repo, sha, checkName(job, spec.name), {
       conclusion: 'cancelled',
       title: `${job} cancelled`,
@@ -299,6 +303,8 @@ async function scope(request: Request, url: URL, env: Env): Promise<Response> {
   if (!timingSafeEqual(await hmac(sha, env.RELAY_SECRET), request.headers.get('x-ingest-sig') ?? '')) {
     return text('bad signature', 403);
   }
+  // Sha-keyed, not project-keyed: the dispatch workflow and `.ci` scripts both call `/scope/$SHA`.
+  // Changing that contract is a coordinated deploy, so it is left for the step that adds a project.
   const object = `scopes/${sha}.json`;
 
   if (request.method === 'GET') {
@@ -326,19 +332,22 @@ async function view(url: URL, env: Env, request: Request): Promise<Response> {
   return target ? Response.redirect(new URL(target, url).toString(), 302) : text('not a job log', 404);
 }
 
-async function state(url: URL, env: Env, request: Request): Promise<Response> {
-  const sha = url.pathname.split('/')[2];
-  if (!(await readAllowed(request, url, env, `run/${sha}`))) return text('bad signature or expired', 403);
-  return new Response(JSON.stringify(await runState(sha, env)), {
-    headers: { 'cache-control': 'no-store', 'content-type': 'application/json', 'x-robots-tag': 'noindex' },
-  });
-}
-
-async function run(url: URL, env: Env, request: Request): Promise<Response> {
-  // `/r/<sha>` rather than a log key: one page shows every job of that commit.
-  const sha = url.pathname.slice(3);
-  if (!/^[0-9a-f]{7,40}$/i.test(sha) || !(await readAllowed(request, url, env, `run/${sha}`))) return expiredPage();
-  return shellPage({ page: 'run', sha, search: url.search, repo: env.PRIVATE_REPO }, VERSION.trim());
+/**
+ * `/r/<project>/<sha>` and `/r/<project>/<sha>/state`, plus the one-segment `/r/<sha>` links written
+ * before projects were named. One page shows every job of that commit.
+ */
+async function runRoute(url: URL, env: Env, request: Request): Promise<Response> {
+  const rest = url.pathname.slice('/r/'.length);
+  const stateful = rest.endsWith('/state');
+  const target = parseRunPath(stateful ? rest.slice(0, -'/state'.length) : rest, env);
+  if (stateful) {
+    if (!target || !(await runAllowed(request, url, env, target.project, target.sha))) return text('bad signature or expired', 403);
+    return new Response(JSON.stringify(await runState(target.project, target.sha, env)), {
+      headers: { 'cache-control': 'no-store', 'content-type': 'application/json', 'x-robots-tag': 'noindex' },
+    });
+  }
+  if (!target || !(await runAllowed(request, url, env, target.project, target.sha))) return expiredPage();
+  return shellPage({ page: 'run', project: target.project.id, sha: target.sha, search: url.search, repo: env.PRIVATE_REPO }, VERSION.trim());
 }
 
 /** The pool report is for people behind Access only; no signed link reaches it. */
@@ -358,13 +367,17 @@ async function poolsState(url: URL, env: Env, request: Request): Promise<Respons
 }
 
 async function logRoute(url: URL, env: Env, request: Request): Promise<Response> {
-  // `/log/<sha>` and `/log/<sha>/<job>` reuse the run signature: same link, one path deeper.
-  const [, , sha, job] = url.pathname.split('/');
-  if (!sha || !(await readAllowed(request, url, env, `run/${sha}`))) return text('bad signature or expired', 403);
+  // `/log/<project>/<sha>[/<job>]` reuses the run signature: same link, one path deeper. A path
+  // written before projects were named is `/log/<sha>[/<job>]` and names the one project.
+  const parts = url.pathname.slice('/log/'.length).split('/').filter(Boolean);
+  const legacy = parts.length <= 2 && /^[0-9a-f]{7,40}$/i.test(parts[0] ?? '');
+  const job = legacy ? parts[1] : parts[2];
+  const target = parseRunPath(legacy ? parts[0] : (parts.slice(0, 2).join('/')), env);
+  if (!target || !(await runAllowed(request, url, env, target.project, target.sha))) return text('bad signature or expired', 403);
 
   const signed = url.search.replace(/^\?/, '');
-  if (job) return logFeed(sha, job, Number(url.searchParams.get('tail')) || null, env);
-  return logList(sha, signed, env);
+  if (job) return logFeed(target.project, target.sha, job, Number(url.searchParams.get('tail')) || null, env);
+  return logList(target.project, target.sha, signed, env);
 }
 
 async function pruned(url: URL, env: Env): Promise<Response> {

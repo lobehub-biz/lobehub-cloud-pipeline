@@ -1,7 +1,8 @@
-import { readAllowed } from './auth';
+import { runAllowed } from './auth';
 import type { Env, JobSpec } from './env';
 import { installToken, pullFor } from './github';
 import { jobSpecs } from './jobs';
+import { pkey, projectById, soleProject, type Project } from './project';
 import { rememberPr } from './records';
 import { cancelAttempt, startJob } from './scheduling';
 
@@ -23,20 +24,29 @@ const closeRoom = async (env: Env, key: string) => {
 const real: ActionDeps = { startJob, cancelAttempt, installToken, pullFor, closeRoom };
 
 const json = (body: unknown, status = 200) => Response.json(body, { status });
-const unfinished = async (env: Env, sha: string, job: string) => (await env.KV.get(`result:${sha}:${job}`)) === 'running';
+const unfinished = async (env: Env, project: Project, sha: string, job: string) => (await env.KV.get(pkey(project, 'result', sha, job))) === 'running';
+
+/** `/<action>/<project>/<sha>`, or the one-segment path written before projects were named. */
+const target = (url: URL, env: Env): { project: Project; sha: string } | null => {
+  const parts = url.pathname.split('/').slice(2).filter(Boolean);
+  const sha = parts.pop() ?? '';
+  if (!sha) return null;
+  return { project: parts.length ? projectById(parts.join('/')) : soleProject(env), sha };
+};
 
 /**
  * Reruns a commit's jobs: `mode=failed` the ones that concluded failure, `mode=job&job=<id>` one
  * job, otherwise all. Old archives stay; the run page shows the newest attempt per job.
  */
 export async function rerun(url: URL, request: Request, env: Env, deps: ActionDeps = real): Promise<Response> {
-  const sha = url.pathname.split('/')[2] ?? '';
-  if (!sha) return new Response('no sha', { status: 400 });
-  if (!(await readAllowed(request, url, env, `run/${sha}`))) return new Response('bad signature or not signed in', { status: 403 });
+  const run = target(url, env);
+  if (!run) return new Response('no sha', { status: 400 });
+  const { project, sha } = run;
+  if (!(await runAllowed(request, url, env, project, sha))) return new Response('bad signature or not signed in', { status: 403 });
 
   const mode = url.searchParams.get('mode');
   const only = url.searchParams.get('job');
-  const installation = Number((await env.KV.get('installation')) ?? 0);
+  const installation = Number((await env.KV.get(pkey(project, 'installation'))) ?? 0);
   if (!installation) return new Response('no installation record; push once to record it', { status: 409 });
 
   const specs = await jobSpecs(env);
@@ -44,26 +54,26 @@ export async function rerun(url: URL, request: Request, env: Env, deps: ActionDe
   const targets: JobSpec[] = [];
   for (const spec of specs) {
     if (mode === 'job' && spec.id !== only) continue;
-    if (mode === 'failed' && (await env.KV.get(`result:${sha}:${spec.id}`)) !== 'failure') continue;
+    if (mode === 'failed' && (await env.KV.get(pkey(project, 'result', sha, spec.id))) !== 'failure') continue;
     targets.push(spec);
   }
   if (!targets.length) return json({ started: 0, cancelled: 0 });
 
   // A rerun has no payload: recover the PR so the build still knows what to diff against, otherwise
   // the size gate has an empty base and fails on `origin/...HEAD`.
-  const token = await deps.installToken(env, env.PRIVATE_REPO, { pull_requests: 'read' }, installation);
-  const pull = await deps.pullFor(env.PRIVATE_REPO, sha, token).catch(() => null);
+  const token = await deps.installToken(env, project.repo, { pull_requests: 'read' }, installation);
+  const pull = await deps.pullFor(project.repo, sha, token).catch(() => null);
   if (pull) await rememberPr(env, pull.number, { title: pull.title, headRef: pull.headRef ?? undefined, author: pull.author });
-  const run = { sha, pr: pull?.number ?? null, base: pull?.base ?? null, baseSha: pull?.baseSha ?? null, headRef: pull?.headRef ?? null, installationId: installation };
+  const payload = { sha, pr: pull?.number ?? null, base: pull?.base ?? null, baseSha: pull?.baseSha ?? null, headRef: pull?.headRef ?? null, installationId: installation };
 
   let cancelled = 0;
   for (const spec of targets) {
-    const oldKey = await env.KV.get(`runkey:${sha}:${spec.id}`);
+    const oldKey = await env.KV.get(pkey(project, 'runkey', sha, spec.id));
     if (oldKey) {
-      const wasRunning = await unfinished(env, sha, spec.id);
+      const wasRunning = await unfinished(env, project, sha, spec.id);
       if ((await deps.cancelAttempt(env, oldKey)) && wasRunning) cancelled++;
     }
-    await deps.startJob(env, installation, spec, run, true);
+    await deps.startJob(env, installation, spec, payload, true);
   }
   return json({ started: targets.length, cancelled });
 }
@@ -74,16 +84,17 @@ export async function rerun(url: URL, request: Request, env: Env, deps: ActionDe
  * late result is refused by the board.
  */
 export async function cancel(url: URL, request: Request, env: Env, deps: ActionDeps = real): Promise<Response> {
-  const sha = url.pathname.split('/')[2] ?? '';
-  if (!sha) return new Response('no sha', { status: 400 });
-  if (!(await readAllowed(request, url, env, `run/${sha}`))) return new Response('bad signature or not signed in', { status: 403 });
+  const run = target(url, env);
+  if (!run) return new Response('no sha', { status: 400 });
+  const { project, sha } = run;
+  if (!(await runAllowed(request, url, env, project, sha))) return new Response('bad signature or not signed in', { status: 403 });
 
   const only = url.searchParams.get('job') ?? 'all';
   let cancelled = 0;
   for (const spec of await jobSpecs(env)) {
     if (only !== 'all' && spec.id !== only) continue;
-    const key = await env.KV.get(`runkey:${sha}:${spec.id}`);
-    if (!key || !(await unfinished(env, sha, spec.id))) continue;
+    const key = await env.KV.get(pkey(project, 'runkey', sha, spec.id));
+    if (!key || !(await unfinished(env, project, sha, spec.id))) continue;
     if (await deps.cancelAttempt(env, key)) cancelled++;
     await deps.closeRoom(env, key).catch(() => undefined);
   }

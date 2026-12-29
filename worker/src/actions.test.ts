@@ -15,10 +15,10 @@ const jobs = ['pr-gates', 'web-build', 'test-app-1'].map((id) => ({ id, repo: 'o
 
 beforeEach(() => {
   started = []; cancelled = []; closedRooms = [];
-  kv = new Map([['jobs', JSON.stringify(jobs)], ['installation', '7'],
-    [`runkey:${SHA}:pr-gates`, 'k-gates'], [`result:${SHA}:pr-gates`, 'failure'],
-    [`runkey:${SHA}:web-build`, 'k-build'], [`result:${SHA}:web-build`, 'running'],
-    [`runkey:${SHA}:test-app-1`, 'k-test'], [`result:${SHA}:test-app-1`, 'success']]);
+  kv = new Map([['jobs', JSON.stringify(jobs)], ['private:installation', '7'],
+    [`private:runkey:${SHA}:pr-gates`, 'k-gates'], [`private:result:${SHA}:pr-gates`, 'failure'],
+    [`private:runkey:${SHA}:web-build`, 'k-build'], [`private:result:${SHA}:web-build`, 'running'],
+    [`private:runkey:${SHA}:test-app-1`, 'k-test'], [`private:result:${SHA}:test-app-1`, 'success']]);
   env = { RELAY_SECRET: 'secret', PRIVATE_REPO: 'org/private',
     KV: { get: async (k: string, type?: string) => { const v = kv.get(k) ?? null; return v && type === 'json' ? JSON.parse(v) : v; }, put: async (k: string, v: string) => { kv.set(k, v); } },
   } as unknown as Env;

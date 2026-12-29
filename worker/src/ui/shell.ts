@@ -2,7 +2,7 @@
  * The HTML shell for the run page and the pool report. Everything else is the built app under
  * `/_/` (worker/ui, served by Workers Static Assets); `version` cache-busts it on each deploy.
  */
-type Shell = { page: 'run'; sha: string; search: string; repo: string } | { page: 'pools'; search: string; repo: string };
+type Shell = { page: 'run'; project: string; sha: string; search: string; repo: string } | { page: 'pools'; search: string; repo: string };
 
 /** Pins `color-scheme` before first paint to the stored choice; the app does the same afterwards. */
 const APPEARANCE = `(function(){try{var c=localStorage.getItem('ci-viewer-appearance');if(c==='light'||c==='dark')document.documentElement.style.colorScheme=c}catch(e){}})()`;
@@ -15,7 +15,7 @@ export function shellPage(shell: Shell, version: string): Response {
   const query = new URLSearchParams(shell.search);
   const kept = new URLSearchParams();
   if (shell.page === 'run') for (const name of ['exp', 'sig']) if (query.get(name)) kept.set(name, query.get(name)!);
-  const boot = { page: shell.page, sha, repo: shell.repo, query: kept.size ? `?${kept}` : '' };
+  const boot = { page: shell.page, project: shell.page === 'run' ? shell.project : '', sha, repo: shell.repo, query: kept.size ? `?${kept}` : '' };
   const title = shell.page === 'run' ? `${sha.slice(0, 8).replace(/[^0-9a-f]/gi, '')} · run` : '池子报告 · relay';
   const html = `<!doctype html>
 <html lang="zh">

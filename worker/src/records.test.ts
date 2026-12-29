@@ -7,7 +7,7 @@ let env: Env;
 let kv: Map<string, string>;
 beforeEach(() => {
   kv = new Map();
-  env = { KV: { get: async (k: string) => kv.get(k) ?? null, put: async (k: string, v: string) => { kv.set(k, v); } } } as unknown as Env;
+  env = { PRIVATE_REPO: 'org/private', KV: { get: async (k: string) => kv.get(k) ?? null, put: async (k: string, v: string) => { kv.set(k, v); } } } as unknown as Env;
 });
 
 test('attempt keys are kept in order, once each, newest twenty', async () => {

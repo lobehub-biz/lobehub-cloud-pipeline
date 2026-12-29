@@ -3,6 +3,7 @@ import { STARTUP_GRACE_SECONDS, type Env } from './env';
 import { jobSpecs } from './jobs';
 import { LINK_TTL } from './links';
 import { attemptKeys, prMeta } from './records';
+import { logPath, pkey, runMessage, type Project } from './project';
 import type { JobResult, JobState, RunState } from './runTypes';
 import { boardCall, type Attempt } from './scheduling';
 
@@ -25,17 +26,17 @@ function shown(stored: string | null, attempt: Attempt | null, skipped: boolean)
   return 'pending';
 }
 
-export async function runState(sha: string, env: Env, now = Date.now()): Promise<RunState> {
+export async function runState(project: Project, sha: string, env: Env, now = Date.now()): Promise<RunState> {
   const exp = Math.floor(now / 1000) + LINK_TTL;
   const sign = async (message: string) => `exp=${exp}&sig=${await logSignature(message, exp, env.RELAY_SECRET)}`;
-  const runSig = await sign(`run/${sha}`);
+  const runSig = await sign(runMessage(project, sha));
   const prs: number[] = [];
 
   const jobs = await Promise.all((await jobSpecs(env)).map(async (spec): Promise<JobState> => {
     const [key, stored, skippedKey, keys] = await Promise.all([
-      env.KV.get(`runkey:${sha}:${spec.id}`),
-      env.KV.get(`result:${sha}:${spec.id}`),
-      env.KV.get(`skipped:${sha}:${spec.id}`),
+      env.KV.get(pkey(project, 'runkey', sha, spec.id)),
+      env.KV.get(pkey(project, 'result', sha, spec.id)),
+      env.KV.get(pkey(project, 'skipped', sha, spec.id)),
       attemptKeys(env, sha, spec.id),
     ]);
     const attempt = key ? await readAttempt(env, key) : null;
@@ -49,7 +50,7 @@ export async function runState(sha: string, env: Env, now = Date.now()): Promise
     const job: JobState = {
       id: spec.id, name: spec.name ?? spec.id, result,
       attempt: Math.max(keys.length, key ? 1 : 0), attempts: history,
-      logUrl: `/log/${sha}/${spec.id}?${runSig}`,
+      logUrl: `${logPath(project, sha, spec.id)}?${runSig}`,
     };
     if (attempt) {
       if (attempt.pr) prs.push(attempt.pr);

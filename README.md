@@ -49,6 +49,17 @@ Infrastructure failures open a five-minute circuit (longer for repeated failures
 and cancellation do not count as broken infrastructure. Capacity, ownership and health live in
 one transactional Durable Object. Leases last one hour, longer than the 45-minute workflow limit.
 
+### Projects
+
+Step one of multi-project: the deployment still serves one project — the private repository it is
+configured for, with an id equal to the repository name — but every key, URL and signature names
+it. KV keys are `<project>:<name>:…`, board slots `<project>:<sha>:<job>`, log keys
+`logs/<project>/<job>/<sha>-…`, run URLs `/r/<project>/<sha>`, and a run link is signed over
+`run/<project>/<sha>`. `scopes/` and `builds/` stay sha-keyed because the dispatch workflow and
+`.ci` scripts both address them by sha; changing that contract is its own coordinated deploy.
+Links written before this (`/r/<sha>`, `run/<sha>`) still open for that one project. State keyed
+by the old KV names is not read any more: a PR in flight across the deploy needs a rerun.
+
 Every attempt retains its pool, PR, SHA, job, check id, runner, run URL and timestamps in KV and
 `attempts/YYYY-MM-DD/*.json` in R2 for 30 days. A summary update no longer erases pool history.
 An attempt the watchdog closes at its deadline records why in `deadline` (`no-runner`, `no-report`).
@@ -74,11 +85,11 @@ must therefore carry the same `build.yml`; drift between pool repos is drift in 
 
 ### Retrying
 
-The run page (`/r/<sha>`) leads with what failed: one card per failed job with the reason and the
+The run page (`/r/<project>/<sha>`) leads with what failed: one card per failed job with the reason and the
 lines around the first error, beside a rail listing every job with its state and duration. Its split
 button reruns the failed jobs; its menu reruns the current job or everything, and cancels unfinished
-jobs (`POST /rerun/<sha>?mode=failed|job|all`, `POST /cancel/<sha>?job=<id>|all`). Each failure card
-and the log view (`/r/<sha>#job=<id>&L=<n>`, Esc back, `j`/`k` between jobs, `e` between errors)
+jobs (`POST /rerun/<project>/<sha>?mode=failed|job|all`, `POST /cancel/<project>/<sha>?job=<id>|all`). Each failure card
+and the log view (`/r/<project>/<sha>#job=<id>&L=<n>`, Esc back, `j`/`k` between jobs, `e` between errors)
 can copy the failure for an agent: the excerpt and the failed step's last 200 lines, because `/log/*`
 sits behind Access too. The page follows the system light or dark theme; `⇧D` switches it.
 
@@ -114,11 +125,11 @@ the newest commit of a PR has to be green.
 Everything is behind Cloudflare Access, so a `curl` without a token gets a login page. Every check's
 summary therefore carries a plain-text URL, and the CI carries a service token on every write:
 
-- `GET /log/<sha>` — JSON: each job with its state and its own signed text URL
-- `GET /log/<sha>/<job>` — that log as `text/plain`, `?tail=200` for the end only
+- `GET /log/<project>/<sha>` — JSON: each job with its state and its own signed text URL
+- `GET /log/<project>/<sha>/<job>` — that log as `text/plain`, `?tail=200` for the end only
 
 Both take the run signature already in the summary. A running signature lasts an hour; a finished
-check carries seven days. `POST /rerun/<sha>?mode=failed` accepts the same signature.
+check carries seven days. `POST /rerun/<project>/<sha>?mode=failed` accepts the same signature.
 
 Read them the way the workflow does:
 
@@ -156,8 +167,8 @@ suite rather than to silence.
 watchdog queue, and the reader. It is the only part of this repository that runs at request time.
 
 - `POST /webhook` — verified webhook intake, dispatches the jobs of one commit
-- `POST /rerun/<sha>`, `POST /cancel/<sha>` — rerun failed, one or all jobs; cancel unfinished ones
-- `/r/<sha>`, `/r/<sha>/state`, `/log/<sha>/<job>`, `/a/<key>` — run page, its JSON, one log as text, one archive
+- `POST /rerun/<project>/<sha>`, `POST /cancel/<project>/<sha>` — rerun failed, one or all jobs; cancel unfinished ones
+- `/r/<project>/<sha>`, `/r/<project>/<sha>/state`, `/log/<project>/<sha>/<job>`, `/a/<key>` — run page, its JSON, one log as text, one archive
 - `/v/<key>` — an old per-log link, redirected to its job on the run page
 - `/pools`, `/pools/state?range=24h|7d|30d` — the pool report and its JSON, behind an Access session only
 - `/_/*` — the page's built assets (`worker/ui`, Solid + StyleX; see [`DESIGN.md`](./DESIGN.md))
@@ -237,7 +248,7 @@ wrangler kv key put --binding=KV --remote jobs '[
    record can still report signed results, and their watchdog deadlines still close unknown runs
    as failures. This compatibility does not replace updating both workflows first.
 3. Reconcile checks completed during the deployment window. With the run page's existing signature
-   (or an authenticated Access session), POST `/reconcile/<sha>?exp=...&sig=...` for a dry run.
+   (or an authenticated Access session), POST `/reconcile/<project>/<sha>?exp=...&sig=...` for a dry run.
    Add `apply=true` only after inspecting the proposed check ids and recorded results. Only the
    latest matching relay-owned legacy check with a recorded terminal result is changed; unknown
    results are never marked green. This is required because the old Worker only records `/done`
