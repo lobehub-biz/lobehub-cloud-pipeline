@@ -24,6 +24,8 @@ export type PoolRow = {
   savedUsd: number;
 };
 export type JobRow = { job: string; hits: Record<string, number>; total: number; successRate: number | null; timeouts: number; avgRunMs: number | null };
+/** One building repository: the project the work belongs to, and what its runs cost. */
+export type ProjectRow = { project: string; hits: number; minutes: number; savedUsd: number };
 
 export type PoolReport = {
   range: ReportRange;
@@ -31,6 +33,7 @@ export type PoolReport = {
   totals: { attempts: number; undispatched: number; successRate: number | null; timeouts: number; failovers: number; avgRunMs: number | null; minutes: number; savedUsd: number };
   days: { day: string; total: number; hits: Record<string, number> }[];
   poolRows: PoolRow[];
+  projects: ProjectRow[];
   jobs: JobRow[];
   /** Days in the range not read this time: no rollup yet, and too many older records to read live. */
   pending: string[];

@@ -55,7 +55,11 @@ An attempt the watchdog closes at its deadline records why in `deadline` (`no-ru
 
 The pool report (`/pools`, Access only) reads these records over 24 hours, 7 or 30 days: hits and
 share per pool per UTC day, each pool's success rate, timeouts, unclaimed attempts moved on, queue
-and run times, runner minutes per pool, and which pool each job landed on. Minutes count each attempt
+and run times, runner minutes per pool, and which pool each job landed on. Attempts are also grouped
+by the repository they build — the project — with minutes and saved USD per project; a record written
+before `repo` was kept is labelled 未知, never guessed into a repository. A rollup carries the summary
+version it was written under (`v`), so one written before a field existed is rolled again by the
+prune instead of read as final. Minutes count each attempt
 that reached a runner, rounded up to the whole minute the way GitHub bills a job — a pool is a
 repository, so its minutes are what GitHub counts against that repository; a self-hosted pool's
 minutes cost nothing. Minutes on a `free` pool also carry a `savedUsd` at GitHub's list price

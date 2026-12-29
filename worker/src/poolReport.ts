@@ -1,4 +1,4 @@
-import type { JobRow, PoolReport, PoolRow, RangeKey, ReportRange } from './reportTypes';
+import type { JobRow, PoolReport, PoolRow, ProjectRow, RangeKey, ReportRange } from './reportTypes';
 
 /**
  * The pool report: which pool each attempt reached, and how each pool held up. Attempts are
@@ -7,6 +7,8 @@ import type { JobRow, PoolReport, PoolRow, RangeKey, ReportRange } from './repor
  * rollup and never listed again.
  */
 export type AttemptRow = {
+  /** The repository the attempt builds — the project it belongs to. */
+  repo?: string;
   job: string;
   pool?: string;
   result?: string;
@@ -18,9 +20,13 @@ export type AttemptRow = {
   summary?: string;
 };
 
+/** Attempts written before `repo` was kept say nothing about their project; they are labelled, not guessed. */
+export const UNKNOWN_PROJECT = '未知';
+
 type PoolAcc = { hits: number; success: number; failure: number; timeouts: number; notStarted: number; queueSum: number; queueN: number; runs: number[]; minutes: number };
 type JobAcc = { hits: Record<string, number>; success: number; failure: number; timeouts: number; runSum: number; runN: number };
-export type DaySummary = { day: string; attempts: number; undispatched: number; pools: Record<string, PoolAcc>; jobs: Record<string, JobAcc> };
+type ProjectAcc = { hits: number; minutes: Record<string, number> };
+export type DaySummary = { day: string; attempts: number; undispatched: number; pools: Record<string, PoolAcc>; jobs: Record<string, JobAcc>; projects?: Record<string, ProjectAcc> };
 
 const DAY_MS = 86_400_000;
 const MINUTE_MS = 60_000;
@@ -70,7 +76,7 @@ export function rangeOf(key: RangeKey, now: number): ReportRange {
 }
 
 export function summarizeDay(day: string, rows: AttemptRow[]): DaySummary {
-  const summary: DaySummary = { day, attempts: 0, undispatched: 0, pools: {}, jobs: {} };
+  const summary: DaySummary = { day, attempts: 0, undispatched: 0, pools: {}, jobs: {}, projects: {} };
   for (const row of rows) {
     summary.attempts++;
     if (!row.pool) {
@@ -79,8 +85,12 @@ export function summarizeDay(day: string, rows: AttemptRow[]): DaySummary {
     }
     const pool = (summary.pools[row.pool] ??= { hits: 0, success: 0, failure: 0, timeouts: 0, notStarted: 0, queueSum: 0, queueN: 0, runs: [], minutes: 0 });
     const job = (summary.jobs[row.job] ??= { hits: {}, success: 0, failure: 0, timeouts: 0, runSum: 0, runN: 0 });
+    const project = (summary.projects![row.repo ?? ''] ??= { hits: 0, minutes: {} });
+    const minutes = billedMinutes(row);
     pool.hits++;
-    pool.minutes += billedMinutes(row);
+    pool.minutes += minutes;
+    project.hits++;
+    project.minutes[row.pool] = (project.minutes[row.pool] ?? 0) + minutes;
     job.hits[row.pool] = (job.hits[row.pool] ?? 0) + 1;
     if (row.result === 'success') {
       pool.success++;
@@ -155,6 +165,25 @@ export function mergeDays(days: DaySummary[], range: ReportRange, poolOrder: str
     }
   }
 
+  const projectAcc = new Map<string, ProjectAcc>();
+  for (const day of days) {
+    // A rollup written before `projects` existed carries none: it contributes nothing here.
+    for (const [id, acc] of Object.entries(day.projects ?? {})) {
+      const total = projectAcc.get(id) ?? { hits: 0, minutes: {} };
+      total.hits += acc.hits;
+      for (const [id, minutes] of Object.entries(acc.minutes)) total.minutes[id] = (total.minutes[id] ?? 0) + minutes;
+      projectAcc.set(id, total);
+    }
+  }
+  const projectRows: ProjectRow[] = [...projectAcc.entries()]
+    .map(([id, acc]) => ({
+      project: id || UNKNOWN_PROJECT,
+      hits: acc.hits,
+      minutes: Object.values(acc.minutes).reduce((sum, n) => sum + n, 0),
+      savedUsd: Object.entries(acc.minutes).reduce((sum, [pool, n]) => sum + (billing[pool] === 'free' ? n * HOSTED_USD_PER_MINUTE : 0), 0),
+    }))
+    .sort((a, b) => b.minutes - a.minutes || b.hits - a.hits || a.project.localeCompare(b.project));
+
   const allHits = [...poolAcc.values()].reduce((sum, acc) => sum + acc.hits, 0);
   const poolRows: PoolRow[] = pools.map((id) => {
     const acc = poolAcc.get(id)!;
@@ -202,6 +231,7 @@ export function mergeDays(days: DaySummary[], range: ReportRange, poolOrder: str
       return { day, total: summary?.attempts ?? 0, hits };
     }),
     poolRows,
+    projects: projectRows,
     jobs,
     pending: [],
   };

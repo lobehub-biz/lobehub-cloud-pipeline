@@ -224,11 +224,41 @@ function PoolCard(props: { row: PoolRow; index: number; weeks: number }) {
         <dt {...sx(styles.term)}>p95 运行</dt>
         <dd {...sx(styles.value)}>{time(props.row.p95RunMs)}</dd>
         <dt {...sx(styles.term)}>运行分钟</dt>
-        <dd {...sx(styles.value)}>{props.row.minutes.toLocaleString('en-US')}</dd>
+        <dd {...sx(styles.value)}>{(props.row.minutes ?? 0).toLocaleString('en-US')}</dd>
         <dt {...sx(styles.term)}>省下</dt>
         <dd {...sx(styles.value)}>{props.row.savedUsd ? usd(props.row.savedUsd) : '—'}</dd>
       </dl>
     </section>
+  );
+}
+
+/** Each repository that was built: attempts, runner minutes, and the list price those minutes saved. */
+function Projects(props: { report: PoolReport }) {
+  return (
+    <div {...sx(styles.tableWrap)}>
+      <table {...sx(styles.table)}>
+        <thead>
+          <tr>
+            <th {...sx(styles.th, styles.start)}>项目</th>
+            <th {...sx(styles.th)}>尝试</th>
+            <th {...sx(styles.th)}>分钟</th>
+            <th {...sx(styles.th)}>省下</th>
+          </tr>
+        </thead>
+        <tbody>
+          <For each={props.report.projects ?? []}>
+            {(project) => (
+              <tr>
+                <td {...sx(styles.td, styles.start)}>{project.project}</td>
+                <td {...sx(styles.td)}>{project.hits}</td>
+                <td {...sx(styles.td)}>{project.minutes.toLocaleString('en-US')}</td>
+                <td {...sx(styles.td)}>{project.savedUsd ? usd(project.savedUsd) : '—'}</td>
+              </tr>
+            )}
+          </For>
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -361,7 +391,7 @@ export default function ReportApp() {
                     [String(current().totals.failovers), '故障转移'],
                     [time(current().totals.avgRunMs), '平均运行'],
                     [String(current().totals.undispatched), '未派发'],
-                    [usd(current().totals.savedUsd), '省下'],
+                    [usd(current().totals.savedUsd ?? 0), '省下'],
                   ].map(([value, label]) => (
                     <div {...sx(styles.stat)}>
                       <span {...sx(styles.statValue)}>{value}</span>
@@ -387,6 +417,11 @@ export default function ReportApp() {
                 <div {...sx(styles.cards)}>
                   <For each={current().poolRows}>{(row, k) => <PoolCard row={row} index={k()} weeks={weeks()} />}</For>
                 </div>
+                <section {...sx(styles.panel)}>
+                  <h2 {...sx(styles.panelTitle)}>按项目</h2>
+                  <p {...sx(styles.panelSub)}>每个仓库的尝试、runner 分钟与按列表价省下的钱</p>
+                  <Projects report={current()} />
+                </section>
                 <section {...sx(styles.panel)}>
                   <h2 {...sx(styles.panelTitle)}>任务命中哪个池</h2>
                   <p {...sx(styles.panelSub)}>{RANGES.find((r) => r.key === range())?.label}内每个任务派发到各池的次数</p>

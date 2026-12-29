@@ -11,6 +11,8 @@ import type { Attempt } from './scheduling';
  * `rollups/attempts/YYYY-MM-DD.json` by the daily prune and read from there afterwards.
  */
 const DAY_MS = 86_400_000;
+/** Bumped when a day summary gains a field: an older rollup is ignored and re-rolled by the prune. */
+const ROLLUP_VERSION = '2';
 /** A day is final two hours after it ends: longer than a 15-minute capacity wait plus the 47-minute deadline. */
 const SETTLE_MS = 2 * 3_600_000;
 const RETENTION_MS = 30 * DAY_MS;
@@ -22,11 +24,14 @@ const ROLLUP_PREFIX = 'rollups/attempts/';
 
 /** The report fields of an attempt, small enough for R2 custom metadata (2 KB). */
 export function reportRow(attempt: Attempt): AttemptRow {
-  const { job, pool, result, createdAt, dispatchedAt, startedAt, finishedAt, deadline } = attempt;
-  return { job, pool, result, createdAt, dispatchedAt, startedAt, finishedAt, deadline };
+  const { repo, job, pool, result, createdAt, dispatchedAt, startedAt, finishedAt, deadline } = attempt;
+  return { repo, job, pool, result, createdAt, dispatchedAt, startedAt, finishedAt, deadline };
 }
 
 type Budget = { reads: number };
+
+/** Records written before `repo` was kept belong to the repository this relay served then. */
+const withRepo = (row: AttemptRow, env: Env): AttemptRow => (row.repo ? row : { ...row, repo: env.PRIVATE_REPO });
 
 /** An older record's row: it says "timed out" only in its summary, so keep the flag and drop the text. */
 function legacyRow(record: Attempt): AttemptRow {
@@ -59,7 +64,7 @@ async function dayRows(env: Env, day: string, budget: Budget, migrate = false): 
     const page = await env.LOGS.list({ prefix: `attempts/${day}/`, cursor, limit: 1000, include: ['customMetadata'] });
     for (const object of page.objects) {
       const meta = object.customMetadata?.row;
-      if (meta) rows.push(JSON.parse(meta) as AttemptRow);
+      if (meta) rows.push(withRepo(JSON.parse(meta) as AttemptRow, env));
       else legacy.push(object.key);
     }
     cursor = page.truncated ? page.cursor : undefined;
@@ -70,7 +75,7 @@ async function dayRows(env: Env, day: string, budget: Budget, migrate = false): 
   }
   budget.reads -= legacy.length;
   const records = await Promise.all(legacy.map((key) => env.LOGS.get(key).then((object) => object?.json<Attempt>())));
-  for (const record of records) if (record) rows.push(legacyRow(record));
+  for (const record of records) if (record) rows.push(withRepo(legacyRow(record), env));
   return rows;
 }
 
@@ -85,8 +90,9 @@ export function rollupCandidates(now: number, done: Set<string>): string[] {
 }
 
 async function rolledUp(env: Env): Promise<Set<string>> {
-  const page = await env.LOGS.list({ prefix: ROLLUP_PREFIX, limit: 1000 });
-  return new Set(page.objects.map((object) => object.key.slice(ROLLUP_PREFIX.length, -'.json'.length)));
+  // A rollup written before the current version has no `v` metadata and is rolled again.
+  const page = await env.LOGS.list({ prefix: ROLLUP_PREFIX, limit: 1000, include: ['customMetadata'] });
+  return new Set(page.objects.filter((object) => object.customMetadata?.v === ROLLUP_VERSION).map((object) => object.key.slice(ROLLUP_PREFIX.length, -'.json'.length)));
 }
 
 /** Called by the daily prune: writes the missing rollups it can afford, and moves the rest closer. */
@@ -96,7 +102,10 @@ export async function writeRollups(env: Env, now = Date.now()) {
   for (const day of rollupCandidates(now, await rolledUp(env))) {
     const rows = await dayRows(env, day, budget, true);
     if (!rows) continue;
-    await env.LOGS.put(`${ROLLUP_PREFIX}${day}.json`, JSON.stringify(summarizeDay(day, rows)), { httpMetadata: { contentType: 'application/json' } });
+    await env.LOGS.put(`${ROLLUP_PREFIX}${day}.json`, JSON.stringify(summarizeDay(day, rows)), {
+      httpMetadata: { contentType: 'application/json' },
+      customMetadata: { v: ROLLUP_VERSION },
+    });
     written.push(day);
   }
   return written;

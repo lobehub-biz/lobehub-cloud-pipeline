@@ -113,4 +113,19 @@ describe('pool report', () => {
     expect(report.totals.savedUsd).toBe(HOSTED_USD_PER_MINUTE);
     expect(summarize([row({ pool: 'public', startedAt: DAY + H, finishedAt: DAY + H + 30_000 })], range, POOLS).totals.savedUsd).toBe(0);
   });
+
+  test('a project is a repository: its minutes and saved dollars come from its own attempts only', () => {
+    const report = summarize([
+      row({ repo: 'lobehub-biz/lobehub-cloud', pool: 'public', startedAt: DAY + H, finishedAt: DAY + H + 30_000 }),
+      row({ repo: 'lobehub-biz/lobehub-cloud', pool: 'self', startedAt: DAY + H, finishedAt: DAY + H + 90_000 }),
+      row({ repo: 'other-org/other', pool: 'public', startedAt: DAY + H, finishedAt: DAY + H + 30_000 }),
+      row({ repo: 'other-org/other', pool: undefined, result: 'failure' }),
+    ], range, POOLS, { self: 'own', public: 'free', private: 'paid' });
+    expect(report.projects).toEqual([
+      { project: 'lobehub-biz/lobehub-cloud', hits: 2, minutes: 3, savedUsd: HOSTED_USD_PER_MINUTE },
+      { project: 'other-org/other', hits: 1, minutes: 1, savedUsd: HOSTED_USD_PER_MINUTE },
+    ]);
+    // A row written before the project was kept is labelled, never guessed into a repository.
+    expect(summarize([row({ startedAt: DAY + H, finishedAt: DAY + H + 30_000 })], range, POOLS).projects[0].project).toBe('未知');
+  });
 });

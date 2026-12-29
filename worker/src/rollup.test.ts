@@ -39,7 +39,7 @@ function fakeEnv() {
   };
   const KV = { get: async (key: string) => kv.get(key) ?? null, put: async (key: string, value: string) => void kv.set(key, value) };
   // A test seam: the two bindings rollup.ts touches, and the pool order it reads from POOLS.
-  const env = { LOGS, KV, POOLS: JSON.stringify([{ id: 'self' }, { id: 'public' }, { id: 'private' }]) } as unknown as Env;
+  const env = { LOGS, KV, POOLS: JSON.stringify([{ id: 'self' }, { id: 'public' }, { id: 'private' }]), PRIVATE_REPO: 'lobehub-biz/lobehub-cloud' } as unknown as Env;
   return { env, objects, calls };
 }
 
@@ -76,6 +76,17 @@ test('the cleanup works through a day with more older records than one run may r
   expect(JSON.parse(objects.get('rollups/attempts/2026-12-24.json')!.body).attempts).toBe(450);
   // Read records keep their body and gain the metadata, so no later run reads them again.
   expect(JSON.parse(objects.get('attempts/2026-12-24/0.json')!.customMetadata!.row)).toEqual({ job: 'pr-scope', pool: 'self', result: 'success', createdAt: at('2026-12-24T08:00:00Z') });
+});
+
+test('a rollup written before the current version is rolled again, not read as final', async () => {
+  const { env, objects } = fakeEnv();
+  objects.set('attempts/2026-12-23/a.json', withMeta({ job: 'web-build', pool: 'public', result: 'success', createdAt: DAY2, startedAt: DAY2, finishedAt: DAY2 + 30_000 }));
+  objects.set('rollups/attempts/2026-12-23.json', { body: JSON.stringify({ day: '2026-12-23', attempts: 99, undispatched: 0, pools: {}, jobs: {} }) });
+
+  expect(await writeRollups(env, NOW)).toContain('2026-12-23');
+  const rolled = JSON.parse(objects.get('rollups/attempts/2026-12-23.json')!.body);
+  expect(rolled.attempts).toBe(1);
+  expect(rolled.projects['lobehub-biz/lobehub-cloud'].minutes.public).toBe(1);
 });
 
 test('a day with more older records than one request may read is reported as pending, not guessed', async () => {
