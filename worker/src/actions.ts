@@ -1,8 +1,8 @@
 import { runAllowed } from './auth';
 import type { Env, JobSpec } from './env';
 import { installToken, pullFor } from './github';
-import { jobSpecs } from './jobs';
 import { pkey, projectById, soleProject, type Project } from './project';
+import { projectJobs } from './projects';
 import { rememberPr } from './records';
 import { cancelAttempt, startJob } from './scheduling';
 
@@ -49,7 +49,7 @@ export async function rerun(url: URL, request: Request, env: Env, deps: ActionDe
   const installation = Number((await env.KV.get(pkey(project, 'installation'))) ?? 0);
   if (!installation) return new Response('no installation record; push once to record it', { status: 409 });
 
-  const specs = await jobSpecs(env);
+  const specs = await projectJobs(env, project.repo);
   if (mode === 'job' && !specs.some((spec) => spec.id === only)) return new Response('no such job in this run', { status: 404 });
   const targets: JobSpec[] = [];
   for (const spec of specs) {
@@ -91,7 +91,7 @@ export async function cancel(url: URL, request: Request, env: Env, deps: ActionD
 
   const only = url.searchParams.get('job') ?? 'all';
   let cancelled = 0;
-  for (const spec of await jobSpecs(env)) {
+  for (const spec of await projectJobs(env, project.repo)) {
     if (only !== 'all' && spec.id !== only) continue;
     const key = await env.KV.get(pkey(project, 'runkey', sha, spec.id));
     if (!key || !(await unfinished(env, project, sha, spec.id))) continue;

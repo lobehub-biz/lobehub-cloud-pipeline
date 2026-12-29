@@ -51,13 +51,24 @@ one transactional Durable Object. Leases last one hour, longer than the 45-minut
 
 ### Projects
 
-Step one of multi-project: the deployment still serves one project — the private repository it is
-configured for, with an id equal to the repository name — but every key, URL and signature names
-it. KV keys are `<project>:<name>:…`, board slots `<project>:<sha>:<job>`, log keys
+A project is one repository. KV `projects` holds the list (edited with `wrangler kv key put`); when
+the key is missing or unreadable only `PRIVATE_REPO` is served, as before:
+
+```json
+[{ "repo": "lobehub-biz/lobehub-cloud" },
+ { "repo": "lobehub-biz/lobot", "dailyCap": 120, "pools": ["public"],
+   "jobs": [{ "id": "build", "name": "Build app bundle", "repo": "lobehub-biz/lobot" }] }]
+```
+
+`repo` is the routing key (`pull_request` webhooks are matched on `repository.full_name`). The
+project id is the repository name. Optional: `branch` (default `main`), `label` (default `ci:build`),
+`dailyCap` (default `DAILY_CAP`), `pools` (pool ids it may run on; absent = all), `jobs` (absent =
+the `jobs` list). Every key, URL and signature names its project: KV keys are `<project>:<name>:…`,
+board slots `<project>:<sha>:<job>`, board PR state `pr:<project>:<pr>`, log keys
 `logs/<project>/<job>/<sha>-…`, run URLs `/r/<project>/<sha>`, and a run link is signed over
 `run/<project>/<sha>`. `scopes/` and `builds/` stay sha-keyed because the dispatch workflow and
 `.ci` scripts both address them by sha; changing that contract is its own coordinated deploy.
-Links written before this (`/r/<sha>`, `run/<sha>`) still open for that one project. State keyed
+Links written before this (`/r/<sha>`, `run/<sha>`) still open for the one project. State keyed
 by the old KV names is not read any more: a PR in flight across the deploy needs a rerun.
 
 Every attempt retains its pool, PR, SHA, job, check id, runner, run URL and timestamps in KV and

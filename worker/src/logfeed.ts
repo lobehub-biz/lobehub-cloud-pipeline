@@ -1,6 +1,6 @@
 import type { Env } from './env';
-import { jobSpecs } from './jobs';
 import { logPath, pkey, type Project } from './project';
+import { projectJobs } from './projects';
 
 const PLAIN = 'text/plain; charset=utf-8';
 
@@ -20,7 +20,7 @@ const QUEUED = 'The job has not written any output yet — it is still queued. R
 export async function logList(project: Project, sha: string, signed: string, env: Env): Promise<Response> {
   const jobs: { id: string; name: string; state: string; url: string }[] = [];
 
-  for (const spec of await jobSpecs(env)) {
+  for (const spec of await projectJobs(env, project.repo)) {
     const key = await env.KV.get(pkey(project, 'runkey', sha, spec.id));
     const state = (await env.KV.get(pkey(project, 'result', sha, spec.id))) ?? 'pending';
     jobs.push({

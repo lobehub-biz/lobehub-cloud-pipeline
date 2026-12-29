@@ -3,8 +3,8 @@ import type { Env, JobSpec } from './env';
 import { pools } from './env';
 import { dispatch, installToken } from './github';
 import { boardCall, cancelAttempt } from './scheduling';
-import { jobSpecs } from './jobs';
 import { pkey, projectOf, soleProject } from './project';
+import { projectJobs } from './projects';
 import { reconcile } from './reconcile';
 
 export const cancelSignature = (target: string, source: string, pr: number, sha: string, ts: string, secret: string) =>
@@ -19,7 +19,7 @@ export async function cancelClosedPr(env: Env, repo: string, pr: number, sha: st
   const heads = new Set([sha, await env.KV.get(pkey(project, 'head', pr))].filter(Boolean) as string[]);
   for (const head of heads) {
     await env.KV.put(pkey(project, 'cancel', head, ''), '1', { expirationTtl: 7 * 86_400 });
-    for (const spec of await jobSpecs(env)) await cancelJob(env, spec, head, installationId, pr, closeVersion!);
+    for (const spec of await projectJobs(env, repo)) await cancelJob(env, spec, head, installationId, pr, closeVersion!);
   }
   for (const target of new Set([repo, ...pools(env).map((pool) => pool.repo)])) {
     const state = await boardCall(env, 'pr-status', '', { pr: String(pr), project: project.id });

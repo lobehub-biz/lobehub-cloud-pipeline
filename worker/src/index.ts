@@ -1,14 +1,14 @@
 import { cancel, rerun } from './actions';
 import { expiredPage, readAllowed, runAllowed, verifyAccess } from './auth';
 import { hmac, logSignature, timingSafeEqual, verifyGithub } from './crypto';
-import { LABEL, ENSURE_SECONDS, type Env, type JobSpec, type WatchdogMessage } from './env';
+import { ENSURE_SECONDS, type Env, type JobSpec, type WatchdogMessage } from './env';
 import { closeCheck, installToken } from './github';
 import { startsRun } from './events';
 import { changedFiles } from './scope';
 import { planJobs } from './planning';
 import { cancelClosedPr, cancellationState } from './closedPr';
-import { jobSpecs } from './jobs';
-import { parseRunPath, pkey, projectOf, runMessage, soleProject, type Project } from './project';
+import { parseRunPath, pkey, projectOf, runMessage, type Project } from './project';
+import { projectBranch, projectCap, projectFor, projectJobs, projectLabel, toProject } from './projects';
 import { logFeed, logList } from './logfeed';
 import { runLink } from './links';
 import { prune } from './prune';
@@ -113,7 +113,7 @@ export default {
         }
 
         const missing: JobSpec[] = [];
-        for (const spec of body.specs ?? await jobSpecs(env)) {
+        for (const spec of body.specs ?? await projectJobs(env, body.repo)) {
           const key = await env.KV.get(pkey(project, 'runkey', sha, spec.id));
           const attempt = key && body.generation ? await env.KV.get(`attempt:${key}`) : null;
           if (!key || (body.generation && (!attempt || JSON.parse(attempt).generation !== body.generation))) missing.push(spec);
@@ -157,10 +157,13 @@ async function webhook(request: Request, env: Env): Promise<Response> {
 
   const event = request.headers.get('x-github-event');
   const body = JSON.parse(raw) as Record<string, any>;
-  const project = soleProject(env);
-  if (event !== 'pull_request' || body.repository?.full_name !== project.repo) return empty();
+  if (event !== 'pull_request') return empty();
+  const config = await projectFor(env, body.repository?.full_name ?? '');
+  if (!config) return empty();
+  const project = toProject(config);
+  const label = projectLabel(config);
   const pr = body.pull_request;
-  if (!pr || pr.base?.ref !== 'main' || (!startsRun(event, body, project.repo) && body.action !== 'closed')) return empty();
+  if (!pr || pr.base?.ref !== projectBranch(config) || (!startsRun(event, body, { repo: project.repo, branch: projectBranch(config), label }) && body.action !== 'closed')) return empty();
   const pullToken = await installToken(env, project.repo, { pull_requests: 'read' }, body.installation?.id);
   const observation = await boardPr(env, project, 'pr-observe', pr.number);
   const lookup = await fetch(`https://api.github.com/repos/${project.repo}/pulls/${pr.number}`, {
@@ -186,7 +189,7 @@ async function webhook(request: Request, env: Env): Promise<Response> {
   const seen = pkey(project, 'quota_seen', sha);
   if (!(await env.KV.get(seen))) {
     const used = Number((await env.KV.get(pkey(project, 'quota', day))) ?? 0);
-    if (used >= Number(env.DAILY_CAP)) return text('daily cap reached', 429);
+    if (used >= projectCap(config, env)) return text('daily cap reached', 429);
     await env.KV.put(pkey(project, 'quota', day), String(used + 1), { expirationTtl: 172_800 });
     await env.KV.put(seen, '1', { expirationTtl: 172_800 });
   }
@@ -195,7 +198,7 @@ async function webhook(request: Request, env: Env): Promise<Response> {
   // watchdog never has to call a cancelled job stuck.
   const previous = await env.KV.get(pkey(project, 'head', pr.number));
   if (previous && previous !== pr.head.sha) {
-    const specs = await jobSpecs(env);
+    const specs = await projectJobs(env, project.repo);
     await cancelStale(env, body.installation?.id, specs, body.repository.full_name, previous);
   }
   await env.KV.put(pkey(project, 'head', pr.number), pr.head.sha, { expirationTtl: 7 * 86_400 });
@@ -205,8 +208,8 @@ async function webhook(request: Request, env: Env): Promise<Response> {
   const number: number = pr.number;
   const base: string = pr.base.ref;
   if (body.installation?.id) await env.KV.put(pkey(project, 'installation'), String(body.installation.id));
-  const files = body.action === 'labeled' && body.label?.name === LABEL ? null : await changedFiles(project.repo, number, pullToken, current.changed_files);
-  const specs = await planJobs(env, await jobSpecs(env), sha, files, body.installation?.id);
+  const files = body.action === 'labeled' && body.label?.name === label ? null : await changedFiles(project.repo, number, pullToken, current.changed_files);
+  const specs = await planJobs(env, await projectJobs(env, project.repo), sha, files, body.installation?.id);
 
   await Promise.all(
     // One message per job, the dispatch happening in the consumer: eight jobs inside this one request

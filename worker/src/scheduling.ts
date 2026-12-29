@@ -4,6 +4,7 @@ import { closeCheck, createCheckRetrying, dispatch, installToken } from './githu
 import { reconcile } from './reconcile';
 import { recordAttempt } from './records';
 import { logKey, parseLogKey, pkey, projectOf, runMessage, runPath, slotKey, soleProject, type Project } from './project';
+import { projectPools } from './projects';
 import { reportRow } from './rollup';
 
 export type Run = { sha: string; pr: number | null; base: string | null; baseSha: string | null; headRef: string | null; installationId?: number; generation?: string };
@@ -115,7 +116,10 @@ async function sendAttempt(env: Env, attempt: Attempt) {
     await cancelAttempt(env, attempt.key);
     return;
   }
-  const { pool: poolId } = await boardCall(env, 'take', attempt.key, { exclude: attempt.tried, slot: slotKey(project, attempt.sha, attempt.job), project: project.id, ...(attempt.pr ? { pr: String(attempt.pr) } : {}) });
+  // A project may be restricted to some pools; the others are excluded exactly like pools it already tried.
+  const allowed = await projectPools(env, attempt.repo);
+  const exclude = [...attempt.tried, ...pools(env).filter((pool) => allowed && !allowed.includes(pool.id)).map((pool) => pool.id)];
+  const { pool: poolId } = await boardCall(env, 'take', attempt.key, { exclude, slot: slotKey(project, attempt.sha, attempt.job), project: project.id, ...(attempt.pr ? { pr: String(attempt.pr) } : {}) });
   if (!poolId) {
     // Capacity is a queue, not permission to violate a limit. A bounded deadline still owns it.
     await save(env, attempt);
@@ -153,7 +157,9 @@ async function sendAttempt(env: Env, attempt: Attempt) {
 }
 
 async function nextAttempt(env: Env, previous: Attempt) {
-  if (previous.tried.length >= pools(env).length) {
+  const allowed = await projectPools(env, previous.repo);
+  const candidates = pools(env).filter((pool) => !allowed || allowed.includes(pool.id));
+  if (previous.tried.length >= candidates.length) {
     await terminal(env, previous, 'failure', 'No configured pool accepted this job. Retry from the run page.');
     return;
   }
