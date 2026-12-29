@@ -18,12 +18,23 @@ export type AttemptRow = {
   summary?: string;
 };
 
-type PoolAcc = { hits: number; success: number; failure: number; timeouts: number; notStarted: number; queueSum: number; queueN: number; runs: number[] };
+type PoolAcc = { hits: number; success: number; failure: number; timeouts: number; notStarted: number; queueSum: number; queueN: number; runs: number[]; minutes: number };
 type JobAcc = { hits: Record<string, number>; success: number; failure: number; timeouts: number; runSum: number; runN: number };
 export type DaySummary = { day: string; attempts: number; undispatched: number; pools: Record<string, PoolAcc>; jobs: Record<string, JobAcc> };
 
 const DAY_MS = 86_400_000;
+const MINUTE_MS = 60_000;
 const DAYS: Record<RangeKey, number> = { '24h': 1, '7d': 7, '30d': 30 };
+
+/**
+ * Hosted-runner minutes this attempt costs, rounded the way GitHub bills: each job that started
+ * rounds up to the whole minute, so a 10-second job is one minute. Attempts that never reached a
+ * runner (no `startedAt`) cost nothing. Records written before `startedAt` was kept undercount.
+ */
+export function billedMinutes(row: AttemptRow) {
+  if (!row.startedAt || !row.finishedAt) return 0;
+  return Math.max(1, Math.ceil((row.finishedAt - row.startedAt) / MINUTE_MS));
+}
 
 /**
  * Records written before `deadline` existed say so only in their summary. Remove this, and the
@@ -55,9 +66,10 @@ export function summarizeDay(day: string, rows: AttemptRow[]): DaySummary {
       summary.undispatched++;
       continue;
     }
-    const pool = (summary.pools[row.pool] ??= { hits: 0, success: 0, failure: 0, timeouts: 0, notStarted: 0, queueSum: 0, queueN: 0, runs: [] });
+    const pool = (summary.pools[row.pool] ??= { hits: 0, success: 0, failure: 0, timeouts: 0, notStarted: 0, queueSum: 0, queueN: 0, runs: [], minutes: 0 });
     const job = (summary.jobs[row.job] ??= { hits: {}, success: 0, failure: 0, timeouts: 0, runSum: 0, runN: 0 });
     pool.hits++;
+    pool.minutes += billedMinutes(row);
     job.hits[row.pool] = (job.hits[row.pool] ?? 0) + 1;
     if (row.result === 'success') {
       pool.success++;
@@ -100,7 +112,7 @@ export function mergeDays(days: DaySummary[], range: ReportRange, poolOrder: str
   const seen = new Set(days.flatMap((day) => Object.keys(day.pools)));
   const pools = [...poolOrder, ...[...seen].filter((id) => !poolOrder.includes(id)).sort()];
 
-  const poolAcc = new Map(pools.map((id) => [id, { hits: 0, success: 0, failure: 0, timeouts: 0, notStarted: 0, queueSum: 0, queueN: 0, runs: [] as number[] }]));
+  const poolAcc = new Map(pools.map((id) => [id, { hits: 0, success: 0, failure: 0, timeouts: 0, notStarted: 0, queueSum: 0, queueN: 0, runs: [] as number[], minutes: 0 }]));
   const jobAcc = new Map<string, JobAcc>();
   let attempts = 0;
   let undispatched = 0;
@@ -116,6 +128,8 @@ export function mergeDays(days: DaySummary[], range: ReportRange, poolOrder: str
       total.notStarted += acc.notStarted;
       total.queueSum += acc.queueSum;
       total.queueN += acc.queueN;
+      // Rollups written before `minutes` existed have no field: they count as zero, not NaN.
+      total.minutes += acc.minutes ?? 0;
       total.runs.push(...acc.runs);
     }
     for (const [name, acc] of Object.entries(day.jobs)) {
@@ -143,6 +157,7 @@ export function mergeDays(days: DaySummary[], range: ReportRange, poolOrder: str
       avgQueueMs: average(acc.queueSum, acc.queueN),
       avgRunMs: average(acc.runs.reduce((sum, run) => sum + run, 0), acc.runs.length),
       p95RunMs: p95(acc.runs),
+      minutes: acc.minutes,
     };
   });
   const jobs: JobRow[] = [...jobAcc.entries()]
@@ -164,6 +179,7 @@ export function mergeDays(days: DaySummary[], range: ReportRange, poolOrder: str
       timeouts: all.reduce((sum, acc) => sum + acc.timeouts, 0),
       failovers: all.reduce((sum, acc) => sum + acc.notStarted, 0),
       avgRunMs: average(runs.reduce((sum, run) => sum + run, 0), runs.length),
+      minutes: all.reduce((sum, acc) => sum + acc.minutes, 0),
     },
     days: range.days.map((day) => {
       const summary = byDay.get(day);

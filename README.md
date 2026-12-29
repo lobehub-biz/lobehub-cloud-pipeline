@@ -52,9 +52,12 @@ An attempt the watchdog closes at its deadline records why in `deadline` (`no-ru
 
 The pool report (`/pools`, Access only) reads these records over 24 hours, 7 or 30 days: hits and
 share per pool per UTC day, each pool's success rate, timeouts, unclaimed attempts moved on, queue
-and run times, and which pool each job landed on. Each record carries its report fields as R2
-metadata, so a day reads in one listing; the daily prune writes a finished day to
-`rollups/attempts/YYYY-MM-DD.json` (up to three a run) and the report reads that afterwards.
+and run times, runner minutes per pool, and which pool each job landed on. Minutes count each attempt
+that reached a runner, rounded up to the whole minute the way GitHub bills a job — a pool is a
+repository, so its minutes are what GitHub counts against that repository; a self-hosted pool's
+minutes cost nothing. Each record carries its report fields as R2 metadata, so a day reads in one
+listing; the daily prune writes a finished day to `rollups/attempts/YYYY-MM-DD.json` (up to three a
+run) and the report reads that afterwards.
 
 `runsOn` travels as JSON text in the dispatch, so the workflow reads it with `fromJSON`. A pool repo
 must therefore carry the same `build.yml`; drift between pool repos is drift in what a check means.

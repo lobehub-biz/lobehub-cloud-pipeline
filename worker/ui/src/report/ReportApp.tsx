@@ -222,6 +222,8 @@ function PoolCard(props: { row: PoolRow; index: number; weeks: number }) {
         <dd {...sx(styles.value)}>{time(props.row.avgRunMs)}</dd>
         <dt {...sx(styles.term)}>p95 运行</dt>
         <dd {...sx(styles.value)}>{time(props.row.p95RunMs)}</dd>
+        <dt {...sx(styles.term)}>运行分钟</dt>
+        <dd {...sx(styles.value)}>{props.row.minutes.toLocaleString('en-US')}</dd>
       </dl>
     </section>
   );

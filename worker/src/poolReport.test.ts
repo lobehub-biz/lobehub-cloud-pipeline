@@ -79,4 +79,26 @@ describe('pool report', () => {
     const merged = mergeDays([summarizeDay('2026-12-23', rows.slice(2)), summarizeDay('2026-12-24', rows.slice(0, 2))], range, POOLS);
     expect(merged).toEqual(summarize(rows, range, POOLS));
   });
+
+  test('minutes round each started attempt up to the minute, as hosted billing does', () => {
+    const report = summarize([
+      row({ pool: 'public', startedAt: DAY + H, finishedAt: DAY + H + 1 }),
+      row({ pool: 'public', startedAt: DAY + H, finishedAt: DAY + H + 60_000 }),
+      row({ pool: 'public', startedAt: DAY + H, finishedAt: DAY + H + 60_001 }),
+      row({ pool: 'public', result: 'failure', deadline: 'no-report', startedAt: DAY + H, finishedAt: DAY + H + 47 * 60_000 }),
+      row({ pool: 'public', result: 'not-started', dispatchedAt: DAY + H }),
+      row({ pool: 'public', result: 'failure', deadline: 'no-runner', dispatchedAt: DAY + H }),
+    ], range, POOLS);
+    expect(report.poolRows[1].minutes).toBe(1 + 1 + 2 + 47);
+    expect(report.totals.minutes).toBe(51);
+    expect(report.poolRows[0].minutes).toBe(0);
+  });
+
+  test('a rollup written before minutes existed merges as zero, not NaN', () => {
+    const day = summarizeDay('2026-12-24', [row({ startedAt: DAY + H, finishedAt: DAY + H + 30_000 })]);
+    const { minutes: _dropped, ...legacy } = day.pools.self;
+    const merged = mergeDays([{ ...day, pools: { self: legacy as typeof day.pools.self } }], range, POOLS);
+    expect(merged.poolRows[0].minutes).toBe(0);
+    expect(merged.totals.minutes).toBe(0);
+  });
 });
