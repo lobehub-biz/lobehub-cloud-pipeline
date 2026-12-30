@@ -45,11 +45,27 @@ ensure_headless_chromium_libs() {
 
 # Present after lobehub-biz/lobehub-cloud#4297 lands; verify Home boots cleanly on the built SPA.
 if [ -f scripts/smoke-spa-home.mts ]; then
-  if sudo -n true 2>/dev/null; then
-    pnpm --dir lobehub exec playwright install --with-deps chromium-headless-shell
-  else
-    pnpm --dir lobehub exec playwright install chromium-headless-shell
-    ensure_headless_chromium_libs
+  if [ -z "${PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH:-}" ]; then
+    for chrome in /usr/bin/google-chrome /usr/bin/google-chrome-stable /usr/bin/chromium /usr/bin/chromium-browser; do
+      if [ -x "$chrome" ]; then
+        export PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH="$chrome"
+        break
+      fi
+    done
   fi
+
+  if [ -z "${PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH:-}" ]; then
+    pw_bin="./lobehub/node_modules/.bin/playwright"
+    if [ ! -x "$pw_bin" ]; then
+      pw_bin="pnpm --dir lobehub exec playwright"
+    fi
+    if sudo -n true 2>/dev/null; then
+      $pw_bin install --with-deps chromium-headless-shell
+    else
+      $pw_bin install chromium-headless-shell
+      ensure_headless_chromium_libs
+    fi
+  fi
+
   bun run smoke:spa:home
 fi
