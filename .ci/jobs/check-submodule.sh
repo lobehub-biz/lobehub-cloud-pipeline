@@ -3,8 +3,12 @@
 # unmerged branch cannot be reproduced by anyone else.
 set -uo pipefail
 
-git fetch --no-tags --depth=1 origin "$BASE"
-BASE_SHA=$(git rev-parse "origin/$BASE")
+# The checkout already holds the full history. Never fetch with `--depth` here: it makes the clone
+# shallow, and the gates that run after this one in `pr-gates` lose their merge base.
+#
+# Compare with the merge base, not with the tip: main moves its pointer several times a day, and a
+# branch that is merely behind has not changed anything.
+BASE_SHA=$(git merge-base "origin/$BASE" HEAD) || BASE_SHA=$(git rev-parse "origin/$BASE")
 BASE_COMMIT=$(git ls-tree "$BASE_SHA" lobehub | awk '{print $3}')
 SUBMODULE_COMMIT=$(git ls-tree HEAD lobehub | awk '{print $3}')
 echo "Base submodule commit: $BASE_COMMIT"

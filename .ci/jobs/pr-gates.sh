@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Cheap structural gates, one checkout. Every gate runs even when an earlier one failed, so a
-# push does not have to be repeated to see the rest; the job fails if any of them did.
+# Every cheap check of a pull request, one checkout: each needs seconds, while a job of its own
+# spends about two minutes on setup. Every gate runs even when an earlier one failed, so a push
+# does not have to be repeated to see the rest; the job fails if any of them did.
 set -uo pipefail
 
+jobs=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 rc=0
 gate() {
   local name=$1
@@ -12,6 +14,9 @@ gate() {
   "$@" || { rc=1; echo "::error title=$name::failed"; }
 }
 
+# First: the test jobs are already waiting for what this publishes (`wait-scope.sh`).
+gate "PR Scope" bash "$jobs/pr-scope.sh"
+gate "Submodule on canary" bash "$jobs/check-submodule.sh"
 # New files over 800 lines, or files this PR pushes over 800, fail; growth of legacy over-limit
 # files is a warning (source-layout skill §3).
 gate "File Size Gate" bun run .agents/scripts/check/size-gate.ts --base "origin/$BASE"

@@ -1,3 +1,3 @@
 #!/usr/bin/env bash
-# Size gate: the diff must not grow the web bundle past the budget.
+# The "File Size Gate" of `pr-gates`, as a job of its own. Only for a job list that still names it.
 exec bun run .agents/scripts/check/size-gate.ts --base "origin/$BASE"
