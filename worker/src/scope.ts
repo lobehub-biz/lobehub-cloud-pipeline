@@ -10,8 +10,7 @@ export function nonRuntimeOnly(files: string[] | null): boolean {
 }
 export function shouldSkip(spec: JobSpec, files: string[] | null): string | null {
   if (!files?.length) return null;
-  if (spec.id === 'check-submodule' && !files.includes('lobehub')) return 'The PR does not change the submodule.';
-  return nonRuntimeOnly(files) && /^(web-build|size-gate|test-packages|test-app-\d+)$/.test(spec.id)
+  return nonRuntimeOnly(files) && /^(web-build|test-packages|test-app-\d+)$/.test(spec.id)
     ? 'Only documentation, instructions or non-test workflow configuration changed; no application inputs changed.' : null;
 }
 /** Both sides of renames count. A partial list or API failure cannot suppress a test. */

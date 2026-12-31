@@ -80,7 +80,7 @@ export const JOBS_KEY = 'jobs';
 /** Used when KV has no list yet, so a fresh deployment still has something to run. */
 export const DEFAULT_JOBS: JobSpec[] = [
   { id: 'web-build', repo: 'lobehub-biz/lobehub-cloud' },
-  { id: 'size-gate', repo: 'lobehub-biz/lobehub-cloud' },
+  { id: 'pr-gates', name: 'PR Gates', repo: 'lobehub-biz/lobehub-cloud' },
 ];
 
 export const LABEL = 'ci:build';

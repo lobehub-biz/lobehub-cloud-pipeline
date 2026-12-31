@@ -177,8 +177,8 @@ A check that takes seconds belongs in `pr-gates.sh` as one more `gate`, not in a
 job spends about two minutes on setup before its script starts. The run page lists the gates one by
 one and names the ones that failed.
 
-`pr-scope`, `check-submodule` and `size-gate` can still run as separate jobs, so a job list that
-names them keeps working. Remove all three from the list once this `pr-gates` is on `main`.
+`pr-scope.sh` and `check-submodule.sh` are parts of `pr-gates`, not jobs: the job list in KV does not
+name them.
 
 Stages are independent GitHub runs. A job that needs another job's decision reads it from
 `/scope/<sha>`: `pr-gates` publishes, the others wait with `wait-scope.sh` and fall back to the full

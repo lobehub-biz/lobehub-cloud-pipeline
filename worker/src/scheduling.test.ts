@@ -339,12 +339,12 @@ test('a queued start and a late runner claim stop after the PR closes', async ()
 });
 
 const { planJobs } = await import('./planning');
-test('workflow-only planning emits skipped required checks and only schedules structural jobs', async () => {
-  const jobs = ['pr-gates', 'pr-scope', 'web-build', 'size-gate', 'test-app-1', 'test-app-2', 'test-packages', 'check-submodule']
+test('workflow-only planning emits skipped required checks and only schedules the gates', async () => {
+  const jobs = ['pr-gates', 'web-build', 'test-app-1', 'test-app-2', 'test-packages']
     .map((id) => ({ id, repo: 'org/private', name: id === 'test-packages' ? 'Test Packages' : undefined }));
   const selected = await planJobs(env, jobs, run.sha, ['.github/workflows/relay-build.yml'], 1);
-  expect(selected.map((job) => job.id)).toEqual(['pr-gates', 'pr-scope']);
-  expect(createdChecks).toHaveLength(6);
+  expect(selected.map((job) => job.id)).toEqual(['pr-gates']);
+  expect(createdChecks).toHaveLength(4);
   expect(createdChecks.every((args) => args[5].conclusion === 'skipped')).toBe(true);
   expect(createdChecks.find((args) => args[4] === 'Test Packages')).toBeDefined();
   expect(dispatches).toHaveLength(0);
@@ -356,7 +356,7 @@ mock.module('cloudflare:workers', () => ({ DurableObject: class {} }));
 const worker = (await import('./index')).default;
 async function webhookRequest(action: string, stateValue: string, files: any[], expected = files.length) {
   env.PRIVATE_REPO = 'org/private'; env.GH_WEBHOOK_SECRET = 'webhook-fixture';
-  const jobs = ['pr-gates', 'pr-scope', 'web-build', 'size-gate', 'test-app-1', 'test-app-2', 'test-packages', 'check-submodule'].map((id) => ({ id, repo: 'org/private' }));
+  const jobs = ['pr-gates', 'web-build', 'test-app-1', 'test-app-2', 'test-packages'].map((id) => ({ id, repo: 'org/private' }));
   const get = env.KV.get;
   env.KV.get = (async (k: string, type: string) => k === 'jobs' && type === 'json' ? jobs : get.call(env.KV, k)) as typeof env.KV.get;
   globalThis.fetch = (async (url: any) => Response.json(String(url).includes('/files?') ? files : {
@@ -370,10 +370,10 @@ async function webhookRequest(action: string, stateValue: string, files: any[], 
   } }), env);
 }
 
-test('workflow-only webhook dispatches two jobs, and ensure carries the same reduced plan', async () => {
+test('workflow-only webhook dispatches the gates alone, and ensure carries the same reduced plan', async () => {
   expect((await webhookRequest('synchronize', 'open', [{ filename: '.github/workflows/relay-build.yml' }])).status).toBe(202);
-  expect(queue.filter((item) => item.body.kind === 'start').map((item) => item.body.job)).toEqual(['pr-gates', 'pr-scope']);
-  expect(queue.find((item) => item.body.kind === 'ensure').body.specs.map((job: any) => job.id)).toEqual(['pr-gates', 'pr-scope']);
+  expect(queue.filter((item) => item.body.kind === 'start').map((item) => item.body.job)).toEqual(['pr-gates']);
+  expect(queue.find((item) => item.body.kind === 'ensure').body.specs.map((job: any) => job.id)).toEqual(['pr-gates']);
 });
 test('closed webhook sets the barrier before queued work can dispatch and schedules cancellation', async () => {
   expect((await webhookRequest('closed', 'closed', [])).status).toBe(202);

@@ -6,15 +6,14 @@ afterEach(() => { globalThis.fetch = originalFetch; });
 describe('dispatch-time job scope', () => {
   test('workflow-only Cloud PRs keep structural checks but dispatch no app build or test shards', () => {
     const files = ['.github/workflows/relay-build.yml'];
-    for (const id of ['web-build', 'size-gate', 'test-packages', 'test-app-1', 'test-app-2', 'check-submodule']) expect(shouldSkip(spec(id), files)).not.toBeNull();
-    for (const id of ['pr-gates', 'pr-scope', 'future-unknown-job']) expect(shouldSkip(spec(id), files)).toBeNull();
+    for (const id of ['web-build', 'test-packages', 'test-app-1', 'test-app-2']) expect(shouldSkip(spec(id), files)).not.toBeNull();
+    for (const id of ['pr-gates', 'future-unknown-job']) expect(shouldSkip(spec(id), files)).toBeNull();
   });
   test('documentation and instructions are cheap; runtime code, executable scripts and test workflow changes run normally', () => {
     expect(nonRuntimeOnly(['README.md', 'docs/ci.md', 'AGENTS.md', '.agents/skills/pr/SKILL.md'])).toBe(true);
     for (const files of [null, [], ['src/prompt.md'], ['packages/locales/zh-CN/chat.json'], ['.agents/scripts/check.ts'], ['package.json'], ['lobehub'], ['.github/workflows/test.yml'], ['docs/foo.md', 'src/app.ts']]) expect(nonRuntimeOnly(files)).toBe(false);
   });
-  test('submodule validation stays on when the gitlink changes', () => {
-    expect(shouldSkip(spec('check-submodule'), ['lobehub'])).toBeNull();
+  test('an unreadable file list skips nothing', () => {
     expect(shouldSkip(spec('test-packages'), null)).toBeNull();
   });
   test('rename history and every page are included', async () => {

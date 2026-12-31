@@ -4,7 +4,7 @@ export type RunRule = { repo: string; branch: string; label: string };
 /**
  * Whether a webhook delivery starts a run. Only pull requests into the project's base branch do. A
  * push to main is a merge whose PR already ran every stage; `test.yml` covers main on a schedule. A
- * push also has no base to compare against, so the base-relative gates (`pr-gates`, `size-gate`)
+ * push also has no base to compare against, so the base-relative checks in `pr-gates`
  * fail on it.
  */
 export function startsRun(event: string | null, body: Record<string, any>, rule: RunRule): boolean {
