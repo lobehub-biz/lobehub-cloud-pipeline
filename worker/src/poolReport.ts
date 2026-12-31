@@ -33,22 +33,32 @@ const MINUTE_MS = 60_000;
 const DAYS: Record<RangeKey, number> = { '24h': 1, '7d': 7, '30d': 30 };
 
 /**
+ * Time GitHub bills that an attempt cannot see: `startedAt` is reported by the workflow's first
+ * step, after the runner and its Postgres container are set up, and `finishedAt` by its last, before
+ * the containers stop. Measured on 299 public-pool jobs, 2026-12-26 to 30: 28 s before (p95 32) and
+ * 5 s after (p95 8). Against GitHub's own usage for those days the report read 12% low without it and
+ * 4% low with it. Measure again when the workflow's services or its first step change.
+ */
+export const RUNNER_OVERHEAD_MS = 33_000;
+
+/**
  * Hosted-runner minutes this attempt costs, rounded the way GitHub bills: each job that started
  * rounds up to the whole minute, so a 10-second job is one minute. Attempts that never reached a
  * runner (no `startedAt`) cost nothing. Records written before `startedAt` was kept undercount.
  */
 export function billedMinutes(row: AttemptRow) {
   if (!row.startedAt || !row.finishedAt) return 0;
-  return Math.max(1, Math.ceil((row.finishedAt - row.startedAt) / MINUTE_MS));
+  return Math.max(1, Math.ceil((row.finishedAt - row.startedAt + RUNNER_OVERHEAD_MS) / MINUTE_MS));
 }
 
 /**
- * GitHub's list price for a hosted Linux minute. A public repository's minutes are free, so every
- * minute spent on a `free` pool instead of a paid one saves this much. One constant, never stored:
- * the money is derived on read, so a price or policy change is one edit, not a migration — and if
+ * GitHub's list price for a standard hosted Linux minute (`actions_linux`), the same as on our bill:
+ * https://docs.github.com/en/billing/reference/actions-runner-pricing.
+ * A public repository's minutes are free, so every minute spent on a `free` pool instead of a paid
+ * one saves this much. One constant, never stored: the money is derived on read, so a price or policy change is one edit, not a migration — and if
  * free public minutes go away, this is the line that stops being true.
  */
-export const HOSTED_USD_PER_MINUTE = 0.008;
+export const HOSTED_USD_PER_MINUTE = 0.006;
 
 /** How each pool is billed. A pool missing here saves nothing: never claim a saving unverified. */
 export type Billing = Record<string, 'free' | 'paid' | 'own'>;

@@ -86,7 +86,7 @@ test('a rollup written before the current version is rolled again, not read as f
   expect(await writeRollups(env, NOW)).toContain('2026-12-23');
   const rolled = JSON.parse(objects.get('rollups/attempts/2026-12-23.json')!.body);
   expect(rolled.attempts).toBe(1);
-  expect(rolled.projects['lobehub-biz/lobehub-cloud'].minutes.public).toBe(1);
+  expect(rolled.projects['lobehub-biz/lobehub-cloud'].minutes.public).toBe(2);
 });
 
 test('a day with more older records than one request may read is reported as pending, not guessed', async () => {
