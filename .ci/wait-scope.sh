@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Blocks until pr-scope has published its decision, or gives up. Prints the JSON.
+# Blocks until `pr-scope.sh`, the first gate of pr-gates, has published its decision, or gives up. Prints the JSON.
 set -uo pipefail
 
 deadline=$(( $(date +%s) + ${1:-900} ))

@@ -169,17 +169,19 @@ signature out of the check summary and the token from `~/.config/lobehub/ci-acce
 | Job | Script | What it does |
 | --- | --- | --- |
 | `web-build` | `web-build.sh` | installs, builds the SPA, uploads `dist` to R2 |
-| `size-gate` | `size-gate.sh` | compares the bundle against the size baseline |
 | `test-packages` | `test-packages.sh` | workspace package tests against a Postgres service |
 | `test-app-1`, `test-app-2` | `test-app-shard.sh` | application test suite, split in two shards |
-| `pr-gates` | `pr-gates.sh` | file-size and dangling-reference gates |
-| `pr-scope` | `pr-scope.sh` | publishes which paths the change touches |
-| `check-submodule` | `check-submodule.sh` | refuses a submodule bump without its paired pull request |
+| `pr-gates` | `pr-gates.sh` | every cheap check, one after another: publishes which paths the change touches (`pr-scope.sh`), refuses a submodule pointer that is not on canary (`check-submodule.sh`), file size, package boundaries, generated files |
 
-`size-gate` and `pr-gates` are required status checks on the application repository.
+A check that takes seconds belongs in `pr-gates.sh` as one more `gate`, not in a job of its own: a
+job spends about two minutes on setup before its script starts. The run page lists the gates one by
+one and names the ones that failed.
+
+`pr-scope`, `check-submodule` and `size-gate` can still run as separate jobs, so a job list that
+names them keeps working. Remove all three from the list once this `pr-gates` is on `main`.
 
 Stages are independent GitHub runs. A job that needs another job's decision reads it from
-`/scope/<sha>`: `pr-scope` publishes, the others wait with `wait-scope.sh` and fall back to the full
+`/scope/<sha>`: `pr-gates` publishes, the others wait with `wait-scope.sh` and fall back to the full
 suite rather than to silence.
 
 ## Relay
