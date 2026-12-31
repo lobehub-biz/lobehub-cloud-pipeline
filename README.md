@@ -260,6 +260,10 @@ wrangler kv key put --binding=KV --remote jobs '[
 - `script` lets several jobs share one script (shards); `args` goes to it.
 - `name` is the check name. Required-check rulesets match names, so a moved job keeps its old one.
 - `timeout` is seconds before the watchdog first looks.
+- `pools` lists the pool ids the job may run on, in the order to try them. Without it every pool is
+  open, the heaviest `weight` first. `pr-gates` uses `["public","self","private"]`: the test jobs wait
+  for the scope it publishes, so it must not queue behind them on our own machines. A later pool is
+  used only when the ones before it are full, failing, or did not start the job within five minutes.
 
 ## Deploying the lifecycle protocol
 
