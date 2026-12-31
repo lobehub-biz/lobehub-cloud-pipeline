@@ -298,7 +298,7 @@ const marker = (key: string) => {
 };
 
 /**
- * Cross-job scratch: `pr-scope` writes what the later jobs need to decide, they read it. GitHub
+ * Cross-job scratch: `pr-gates` writes what the later jobs need to decide, they read it. GitHub
  * job outputs do not survive into another run, and the log is not structured enough to parse.
  */
 async function scope(request: Request, url: URL, env: Env): Promise<Response> {

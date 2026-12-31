@@ -80,9 +80,6 @@ const SPECS: Spec[] = [
   ['pr-gates', 'failure', 'public', undefined, 20, 108, GATES_LOG],
   ['test-app-shard 4/4', 'running', 'public', undefined, 153, null, shardLog(false).split('\n').slice(0, 90).join('\n') + '\n'],
   ['web-build', 'queued', undefined, undefined, 0, null, ''],
-  ['pr-scope', 'success', 'self', 'mac-mini-01', 2, 22, DONE('pr-scope', 30)],
-  ['check-submodule', 'success', 'self', 'mac-mini-02', 2, 9, DONE('check-submodule', 12)],
-  ['size-gate', 'success', 'self', 'mac-mini-01', 30, 31, DONE('size-gate', 40)],
   ['test-app-shard 1/4', 'success', 'self', 'mac-mini-02', 40, 174, shardLog(false)],
   ['test-app-shard 3/4', 'success', 'public', undefined, 40, 181, shardLog(false)],
   ['test-packages', 'skipped', 'self', 'mac-mini-01', 30, 4, DONE('test-packages', 3)],
@@ -128,7 +125,7 @@ function state(now: number): RunState {
 
 /** Board c-pool-rate's 7-day matrix (self, public, private hits per job) spread over the last 30 days. */
 const MATRIX: [job: string, self: number, pub: number, priv: number, runS: number][] = [
-  ['pr-scope', 112, 3, 0, 22], ['check-submodule', 110, 5, 0, 9], ['size-gate', 104, 11, 0, 31], ['pr-gates', 72, 41, 2, 112],
+  ['pr-gates', 72, 41, 2, 112],
   ['test-app-shard-1-4', 58, 55, 3, 178], ['test-app-shard-2-4', 56, 57, 4, 190], ['test-app-shard-3-4', 52, 60, 3, 184],
   ['test-app-shard-4-4', 50, 62, 4, 187], ['test-packages', 47, 66, 2, 252], ['web-build', 30, 76, 3, 401],
 ];
