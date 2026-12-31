@@ -11,8 +11,11 @@ import type { Attempt } from './scheduling';
  * `rollups/attempts/YYYY-MM-DD.json` by the daily prune and read from there afterwards.
  */
 const DAY_MS = 86_400_000;
-/** Bumped when a day summary gains a field: an older rollup is ignored and re-rolled by the prune. */
-const ROLLUP_VERSION = '2';
+/**
+ * Bumped when a day summary gains a field or counts one differently: an older rollup is ignored and
+ * re-rolled by the prune.
+ */
+const ROLLUP_VERSION = '3';
 /** A day is final two hours after it ends: longer than a 15-minute capacity wait plus the 47-minute deadline. */
 const SETTLE_MS = 2 * 3_600_000;
 const RETENTION_MS = 30 * DAY_MS;

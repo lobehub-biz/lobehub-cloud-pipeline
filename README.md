@@ -87,11 +87,16 @@ by the repository they build — the project — with minutes and saved USD per 
 before `repo` was kept is labelled 未知, never guessed into a repository. A rollup carries the summary
 version it was written under (`v`), so one written before a field existed is rolled again by the
 prune instead of read as final. Minutes count each attempt
-that reached a runner, rounded up to the whole minute the way GitHub bills a job — a pool is a
+that reached a runner, plus the 33 seconds of runner setup and teardown its own timestamps miss
+(`RUNNER_OVERHEAD_MS`), rounded up to the whole minute the way GitHub bills a job — a pool is a
 repository, so its minutes are what GitHub counts against that repository; a self-hosted pool's
 minutes cost nothing. Minutes on a `free` pool also carry a `savedUsd` at GitHub's list price
-(`HOSTED_USD_PER_MINUTE`), derived on read and never stored: the included private-repo minutes are
-not deducted, so it is an upper bound, and the day free public minutes stop being free is one edit.
+(`HOSTED_USD_PER_MINUTE`), derived on read and never stored, so the day free public minutes stop
+being free is one edit. It is an estimate of the list price, not of the bill avoided: the plan's
+included usage is not deducted,
+and a private repository's `ubuntu-latest` has 2 cores against a public one's 4, so the same job
+would take longer there. Workflows outside the relay (`cancel-closed-pr`, `check`) are not counted.
+To check it: `gh api /organizations/lobehub-biz/settings/billing/usage?year=Y&month=M&day=D`.
 Each record carries its report fields as R2 metadata, so a day reads in one
 listing; the daily prune writes a finished day to `rollups/attempts/YYYY-MM-DD.json` (up to three a
 run) and the report reads that afterwards.

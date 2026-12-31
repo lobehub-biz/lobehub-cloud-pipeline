@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { HOSTED_USD_PER_MINUTE, mergeDays, rangeOf, summarize, summarizeDay, type AttemptRow } from './poolReport';
+import { HOSTED_USD_PER_MINUTE, RUNNER_OVERHEAD_MS, mergeDays, rangeOf, summarize, summarizeDay, type AttemptRow } from './poolReport';
 
 const DAY = Date.parse('2026-12-24T00:00:00Z');
 const H = 3_600_000;
@@ -80,18 +80,20 @@ describe('pool report', () => {
     expect(merged).toEqual(summarize(rows, range, POOLS));
   });
 
-  test('minutes round each started attempt up to the minute, as hosted billing does', () => {
+  test('minutes add the runner setup and teardown, then round each started attempt up to the minute', () => {
     const report = summarize([
       row({ pool: 'public', startedAt: DAY + H, finishedAt: DAY + H + 1 }),
-      row({ pool: 'public', startedAt: DAY + H, finishedAt: DAY + H + 60_000 }),
-      row({ pool: 'public', startedAt: DAY + H, finishedAt: DAY + H + 60_001 }),
+      row({ pool: 'public', startedAt: DAY + H, finishedAt: DAY + H + 60_000 - RUNNER_OVERHEAD_MS }),
+      row({ pool: 'public', startedAt: DAY + H, finishedAt: DAY + H + 60_001 - RUNNER_OVERHEAD_MS }),
       row({ pool: 'public', result: 'failure', deadline: 'no-report', startedAt: DAY + H, finishedAt: DAY + H + 47 * 60_000 }),
       row({ pool: 'public', result: 'not-started', dispatchedAt: DAY + H }),
       row({ pool: 'public', result: 'failure', deadline: 'no-runner', dispatchedAt: DAY + H }),
     ], range, POOLS);
-    expect(report.poolRows[1].minutes).toBe(1 + 1 + 2 + 47);
-    expect(report.totals.minutes).toBe(51);
+    expect(report.poolRows[1].minutes).toBe(1 + 1 + 2 + 48);
+    expect(report.totals.minutes).toBe(52);
     expect(report.poolRows[0].minutes).toBe(0);
+    // The run time on the page stays what the job itself took.
+    expect(report.poolRows[1].p95RunMs).toBe(47 * 60_000);
   });
 
   test('a rollup written before minutes existed merges as zero, not NaN', () => {
@@ -104,21 +106,21 @@ describe('pool report', () => {
 
   test('saved dollars come only from a free pool, at the list rate; an unlisted pool claims none', () => {
     const report = summarize([
-      row({ pool: 'public', startedAt: DAY + H, finishedAt: DAY + H + 30_000 }),
-      row({ pool: 'self', startedAt: DAY + H, finishedAt: DAY + H + 30_000 }),
-      row({ pool: 'private', startedAt: DAY + H, finishedAt: DAY + H + 80_000 }),
+      row({ pool: 'public', startedAt: DAY + H, finishedAt: DAY + H + 20_000 }),
+      row({ pool: 'self', startedAt: DAY + H, finishedAt: DAY + H + 20_000 }),
+      row({ pool: 'private', startedAt: DAY + H, finishedAt: DAY + H + 70_000 }),
     ], range, POOLS, { self: 'own', public: 'free', private: 'paid' });
     expect(report.poolRows.map((p) => p.minutes)).toEqual([1, 1, 2]);
     expect(report.poolRows.map((p) => p.savedUsd)).toEqual([0, HOSTED_USD_PER_MINUTE, 0]);
     expect(report.totals.savedUsd).toBe(HOSTED_USD_PER_MINUTE);
-    expect(summarize([row({ pool: 'public', startedAt: DAY + H, finishedAt: DAY + H + 30_000 })], range, POOLS).totals.savedUsd).toBe(0);
+    expect(summarize([row({ pool: 'public', startedAt: DAY + H, finishedAt: DAY + H + 20_000 })], range, POOLS).totals.savedUsd).toBe(0);
   });
 
   test('a project is a repository: its minutes and saved dollars come from its own attempts only', () => {
     const report = summarize([
-      row({ repo: 'lobehub-biz/lobehub-cloud', pool: 'public', startedAt: DAY + H, finishedAt: DAY + H + 30_000 }),
-      row({ repo: 'lobehub-biz/lobehub-cloud', pool: 'self', startedAt: DAY + H, finishedAt: DAY + H + 90_000 }),
-      row({ repo: 'other-org/other', pool: 'public', startedAt: DAY + H, finishedAt: DAY + H + 30_000 }),
+      row({ repo: 'lobehub-biz/lobehub-cloud', pool: 'public', startedAt: DAY + H, finishedAt: DAY + H + 20_000 }),
+      row({ repo: 'lobehub-biz/lobehub-cloud', pool: 'self', startedAt: DAY + H, finishedAt: DAY + H + 80_000 }),
+      row({ repo: 'other-org/other', pool: 'public', startedAt: DAY + H, finishedAt: DAY + H + 20_000 }),
       row({ repo: 'other-org/other', pool: undefined, result: 'failure' }),
     ], range, POOLS, { self: 'own', public: 'free', private: 'paid' });
     expect(report.projects).toEqual([
@@ -126,6 +128,6 @@ describe('pool report', () => {
       { project: 'other-org/other', hits: 1, minutes: 1, savedUsd: HOSTED_USD_PER_MINUTE },
     ]);
     // A row written before the project was kept is labelled, never guessed into a repository.
-    expect(summarize([row({ startedAt: DAY + H, finishedAt: DAY + H + 30_000 })], range, POOLS).projects[0].project).toBe('未知');
+    expect(summarize([row({ startedAt: DAY + H, finishedAt: DAY + H + 20_000 })], range, POOLS).projects[0].project).toBe('未知');
   });
 });
