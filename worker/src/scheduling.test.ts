@@ -112,6 +112,38 @@ test('unclaimed work migrates at the five minute boundary, not before', async ()
   expect((await call('started', initial, { run: 'late-runner' })).status).toBe(409);
 });
 
+const poolOf = (job: string) => JSON.parse(kv.get(`attempt:${kv.get(`private:runkey:abc123:${job}`)}`)!).pool;
+test('a job tries its own pools in order, whatever the weights say, and takes the next one when the first is full', async () => {
+  const gates = { ...spec, pools: ['public', 'self'] };
+  await startJob(env, 1, gates, run);
+  expect(poolOf('pr-gates')).toBe('public');
+  await startJob(env, 1, { ...gates, id: 'second' }, run);
+  expect(poolOf('second')).toBe('self');
+  await startJob(env, 1, { ...gates, id: 'third' }, run);
+  expect(poolOf('third')).toBeUndefined();
+  expect(state.leases.map((lease) => lease.pool)).toEqual(['public', 'self']);
+});
+
+test('a job whose first pool never starts it moves to its next pool, then fails once its list is used up', async () => {
+  await startJob(env, 1, { ...spec, pools: ['public', 'self'] }, run);
+  for (const expected of ['self', undefined]) {
+    const current = key();
+    ageDispatch(current, 300);
+    await handleWatchdog(env, queue.find((item) => item.body.kind === 'probe' && item.body.key === current).body);
+    if (expected) expect(poolOf('pr-gates')).toBe(expected);
+  }
+  expect(dispatches).toHaveLength(2);
+  expect(patches.at(-1)?.body.conclusion).toBe('failure');
+});
+
+test('a job never leaves its own list, and jobs without one keep the weights', async () => {
+  await startJob(env, 1, { ...spec, pools: ['public'] }, run);
+  await startJob(env, 1, { ...spec, id: 'only-public', pools: ['public'] }, run);
+  expect(poolOf('only-public')).toBeUndefined();
+  await startJob(env, 1, { ...spec, id: 'tests' }, run);
+  expect(poolOf('tests')).toBe('self');
+});
+
 test('time waiting for pool capacity does not consume runner initialization grace', async () => {
   await startJob(env, 1, spec, run);
   await startJob(env, 1, { ...spec, id: 'occupant' }, run);

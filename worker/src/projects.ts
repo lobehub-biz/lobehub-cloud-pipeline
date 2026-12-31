@@ -1,4 +1,4 @@
-import { LABEL, type Env, type JobSpec } from './env';
+import { LABEL, pools, type Env, type JobSpec } from './env';
 import { projectOf, type Project } from './project';
 import { jobSpecs } from './jobs';
 
@@ -50,6 +50,18 @@ export const projectCap = (config: ProjectConfig, env: Env) => config.dailyCap ?
 export async function projectJobs(env: Env, repo: string): Promise<JobSpec[]> {
   const config = await projectFor(env, repo);
   return config?.jobs?.length ? config.jobs : jobSpecs(env);
+}
+
+/**
+ * The pools a job may run on. A job's own list narrows the project's and sets the order (`ordered`);
+ * otherwise the weights do. A list that names none of the project's pools is ignored: a bad pool
+ * config must never stop builds.
+ */
+export async function jobPools(env: Env, repo: string, own?: string[]): Promise<{ ids: string[]; ordered: boolean }> {
+  const allowed = await projectPools(env, repo);
+  const ids = pools(env).map((pool) => pool.id).filter((id) => !allowed || allowed.includes(id));
+  const listed = Array.isArray(own) ? [...new Set(own)].filter((id) => ids.includes(id)) : [];
+  return listed.length ? { ids: listed, ordered: true } : { ids, ordered: false };
 }
 
 /** Pool ids this project may run on; null means every pool is allowed. */

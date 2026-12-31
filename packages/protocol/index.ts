@@ -19,6 +19,8 @@ export type JobSpec = {
   name?: string;
   /** Seconds before the watchdog first looks. */
   timeout?: number;
+  /** Pool ids it may run on, in the order to try them. Absent means every pool, by weight. */
+  pools?: string[];
 };
 
 /** What the dispatch carries: the context a stage runs with. */

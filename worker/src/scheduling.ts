@@ -4,13 +4,13 @@ import { closeCheck, createCheckRetrying, dispatch, installToken } from './githu
 import { reconcile } from './reconcile';
 import { recordAttempt } from './records';
 import { logKey, parseLogKey, pkey, projectOf, runMessage, runPath, slotKey, soleProject, type Project } from './project';
-import { projectPools } from './projects';
+import { jobPools } from './projects';
 import { reportRow } from './rollup';
 
 export type Run = { sha: string; pr: number | null; base: string | null; baseSha: string | null; headRef: string | null; installationId?: number; generation?: string };
 export type Attempt = Run & {
   key: string; job: string; name: string; repo: string; checkId: number; pool?: string;
-  script?: string; args?: string; timeout?: number; tried: string[]; createdAt: number;
+  script?: string; args?: string; timeout?: number; pools?: string[]; tried: string[]; createdAt: number;
   runUrl?: string; runner?: string; dispatchedAt?: number; startedAt?: number; finishedAt?: number; result?: string; summary?: string;
   /** Set when the watchdog closed the attempt at its deadline: nobody claimed it, or the runner never reported. */
   deadline?: 'no-runner' | 'no-report';
@@ -100,7 +100,7 @@ export async function startJob(env: Env, installationId: number | undefined, spe
     summary: 'Waiting for pool capacity. The relay will record each dispatch and its runner.',
   });
   const attempt: Attempt = { ...run, installationId, key, checkId, job: spec.id, name: checkName(spec), repo: spec.repo,
-    script: spec.script, args: spec.args, timeout: spec.timeout, tried: [], createdAt: Date.now() };
+    script: spec.script, args: spec.args, timeout: spec.timeout, pools: spec.pools, tried: [], createdAt: Date.now() };
   await env.KV.put(pkey(project, 'runkey', run.sha, spec.id), key, { expirationTtl: TTL });
   await env.KV.put(pkey(project, 'result', run.sha, spec.id), 'running', { expirationTtl: TTL });
   await save(env, attempt);
@@ -116,10 +116,16 @@ async function sendAttempt(env: Env, attempt: Attempt) {
     await cancelAttempt(env, attempt.key);
     return;
   }
-  // A project may be restricted to some pools; the others are excluded exactly like pools it already tried.
-  const allowed = await projectPools(env, attempt.repo);
-  const exclude = [...attempt.tried, ...pools(env).filter((pool) => allowed && !allowed.includes(pool.id)).map((pool) => pool.id)];
-  const { pool: poolId } = await boardCall(env, 'take', attempt.key, { exclude, slot: slotKey(project, attempt.sha, attempt.job), project: project.id, ...(attempt.pr ? { pr: String(attempt.pr) } : {}) });
+  // A project or a job may be restricted to some pools; the others are excluded exactly like pools it already tried.
+  const { ids, ordered } = await jobPools(env, attempt.repo, attempt.pools);
+  const exclude = [...attempt.tried, ...pools(env).map((pool) => pool.id).filter((id) => !ids.includes(id))];
+  let poolId: string | null = null;
+  // In order, the first pool with room; without an order the board ranks them by weight.
+  for (const wanted of ordered ? ids : [undefined]) {
+    ({ pool: poolId } = await boardCall(env, 'take', attempt.key, { exclude, slot: slotKey(project, attempt.sha, attempt.job), project: project.id,
+      ...(wanted ? { pool: wanted } : {}), ...(attempt.pr ? { pr: String(attempt.pr) } : {}) }));
+    if (poolId) break;
+  }
   if (!poolId) {
     // Capacity is a queue, not permission to violate a limit. A bounded deadline still owns it.
     await save(env, attempt);
@@ -157,9 +163,8 @@ async function sendAttempt(env: Env, attempt: Attempt) {
 }
 
 async function nextAttempt(env: Env, previous: Attempt) {
-  const allowed = await projectPools(env, previous.repo);
-  const candidates = pools(env).filter((pool) => !allowed || allowed.includes(pool.id));
-  if (previous.tried.length >= candidates.length) {
+  const { ids } = await jobPools(env, previous.repo, previous.pools);
+  if (ids.every((id) => previous.tried.includes(id))) {
     await terminal(env, previous, 'failure', 'No configured pool accepted this job. Retry from the run page.');
     return;
   }

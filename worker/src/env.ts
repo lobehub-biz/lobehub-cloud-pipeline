@@ -74,6 +74,11 @@ export interface JobSpec {
   timeout?: number;
   /** Free-form argument passed to the script (a shard, for instance). */
   args?: string;
+  /**
+   * Pool ids this job may run on, the one to try first at the front. Absent means every pool, by
+   * weight. List more than one: with a single pool, one runner that never starts fails the check.
+   */
+  pools?: string[];
 }
 
 export const JOBS_KEY = 'jobs';
